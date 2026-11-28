@@ -28,15 +28,22 @@ export function isStale(limit: Limit, now: number) {
   return limit.resetsAt !== null && limit.resetsAt * 1000 <= now;
 }
 
-/** Claude's 5-hour window, else its weekly one, else Codex's shortest; never a stale one. */
-export function headline(view: UsageView | null, now: number) {
-  const fresh = (limits: Limit[] | undefined, minutes?: number) =>
-    limits?.find((l) => (minutes ? l.windowMinutes === minutes : true) && !isStale(l, now));
-  const limit =
-    fresh(view?.claude?.limits, 300) ??
-    fresh(view?.claude?.limits, 10080) ??
-    fresh(view?.codex?.limits); // sorted shortest first by the backend
-  return limit ? limit.usedPercent : null;
+/** The fullest limit of the focused agent, else of any provider; never a stale one. */
+export function headline(view: UsageView | null, now: number, agent?: string) {
+  const fullest = (id: string) => {
+    const used = (view?.providers[id]?.limits ?? [])
+      .filter((l) => !isStale(l, now))
+      .map((l) => l.usedPercent);
+    return used.length ? { agent: id, percent: Math.max(...used) } : null;
+  };
+  const all = Object.keys(view?.providers ?? {}).flatMap((id) => fullest(id) ?? []);
+  return (
+    (agent && fullest(agent)) ||
+    all.reduce<(typeof all)[number] | null>(
+      (top, x) => (top && top.percent >= x.percent ? top : x),
+      null,
+    )
+  );
 }
 
 /** 1234 -> "1k", 2_500_000 -> "2.5M". */

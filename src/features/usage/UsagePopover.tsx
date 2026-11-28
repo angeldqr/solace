@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { INTEGRATIONS } from "../../shared/agents";
 import { t } from "../../shared/i18n";
 import { api, type Limit, type ProviderUsage, type Tokens, type UsageView } from "../../shared/ipc";
 import { panesOf, useSession } from "../../shared/session";
@@ -22,6 +23,7 @@ function windowLabel(minutes: number) {
   if (minutes === 300) return t("usage5h");
   if (minutes === 10080) return t("usageWeekly");
   if (minutes === 43200) return t("usage30d");
+  if (minutes === 0) return "";
   return `${minutes} min`;
 }
 
@@ -52,7 +54,9 @@ function LimitRow({ limit, now }: { limit: Limit; now: number }) {
   return (
     <div className={`flex flex-col gap-1 ${stale ? "opacity-50" : ""}`}>
       <div className="flex items-baseline justify-between">
-        <span className="text-fg-muted">{windowLabel(limit.windowMinutes)}</span>
+        <span className="text-fg-muted">
+          {[limit.label, windowLabel(limit.windowMinutes)].filter(Boolean).join(" · ")}
+        </span>
         <span className="text-fg tabular-nums">
           {stale ? t("limitReset") : `${Math.round(limit.usedPercent)}%`}
         </span>
@@ -89,7 +93,7 @@ function Provider(props: {
         )}
       </h3>
       {props.usage.limits.map((l) => (
-        <LimitRow key={l.windowMinutes} limit={l} now={props.now} />
+        <LimitRow key={`${l.label}-${l.windowMinutes}`} limit={l} now={props.now} />
       ))}
       <span className="text-2xs text-fg-subtle">
         {t("updatedAgo", { time: duration(props.now - props.usage.updatedAt) })}
@@ -139,14 +143,18 @@ function Stat({ label, tokens }: { label: string; tokens: Tokens }) {
 
 export function UsagePopover({
   view,
+  focused,
   onFocusPane,
 }: {
   view: UsageView | null;
+  /** The focused pane's agent: the provider shown first. */
+  focused?: string;
   onFocusPane?: () => void;
 }) {
   const spaces = useSession((s) => s.view);
   const now = useNow(30_000);
   const [integration, setIntegration] = useState(true);
+  const [picked, setPicked] = useState<string>();
   useEffect(() => {
     void api.integrationsInstalled().then(
       (l) => setIntegration(l.includes("claude")),
@@ -155,11 +163,12 @@ export function UsagePopover({
   }, []);
 
   // A provider not used for a week (an old Codex session, say) is noise, not usage.
-  const recent = (u: ProviderUsage | null | undefined) =>
-    u && now - u.updatedAt < 7 * 86_400_000 ? u : null;
-  const claude = recent(view?.claude);
-  const codex = recent(view?.codex);
-  const empty = !claude && !codex;
+  const known = INTEGRATIONS.filter(
+    ({ id }) => view?.providers[id] && now - view.providers[id].updatedAt < 7 * 86_400_000,
+  );
+  const empty = known.length === 0;
+  const ids = known.map((p) => p.id);
+  const active = [picked, focused].find((id) => id && ids.includes(id)) ?? ids[0];
   // shortcut: local midnight via the browser clock; a pre-midnight bucket straddling a half-hour offset is counted whole.
   const midnight = new Date(now).setHours(0, 0, 0, 0) / 1000;
   const today = (view?.tokens.hourly ?? [])
@@ -169,8 +178,28 @@ export function UsagePopover({
 
   return (
     <div className="flex flex-col gap-4 text-body">
-      <Provider agent="claude" name="Claude Code" usage={claude} now={now} />
-      <Provider agent="codex" name="Codex" usage={codex} now={now} />
+      {known.length > 1 && (
+        <div className="flex gap-1">
+          {known.map(({ id, name }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={id === active}
+              aria-label={t("usageShowProvider", { name })}
+              title={name}
+              onClick={() => setPicked(id)}
+              className="flex size-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-hover aria-pressed:bg-selected aria-pressed:text-fg"
+            >
+              <AgentIcon agent={id} className="size-4" />
+            </button>
+          ))}
+        </div>
+      )}
+      {known
+        .filter(({ id }) => id === active)
+        .map(({ id, name }) => (
+          <Provider key={id} agent={id} name={name} usage={view?.providers[id] ?? null} now={now} />
+        ))}
       {empty && !hasTokens && (
         <div className="flex flex-col gap-1 text-fg-muted">
           <p>{t("usageEmpty")}</p>
@@ -178,7 +207,7 @@ export function UsagePopover({
         </div>
       )}
       {empty && hasTokens && <p className="text-2xs text-fg-subtle">{t("usageNoLimits")}</p>}
-      {view && hasTokens && (
+      {view && hasTokens && (active === "claude" || empty) && (
         <section className="flex flex-col gap-2 border-line border-t pt-3">
           <div className="flex gap-4">
             <Stat label={t("usageBlock")} tokens={view.tokens.block} />

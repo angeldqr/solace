@@ -164,6 +164,8 @@ export interface Limit {
   usedPercent: number;
   /** Unix seconds. */
   resetsAt: number | null;
+  /** Names the window when its length does not (Antigravity's quota buckets). */
+  label?: string | null;
 }
 
 export interface ProviderUsage {
@@ -181,8 +183,8 @@ export interface Tokens {
 }
 
 export interface UsageView {
-  claude: ProviderUsage | null;
-  codex: ProviderUsage | null;
+  /** By agent id. */
+  providers: Record<string, ProviderUsage>;
   sessions: {
     pane: PaneId;
     agent: string;

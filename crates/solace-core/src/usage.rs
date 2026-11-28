@@ -13,6 +13,9 @@ pub struct Limit {
     pub used_percent: f64,
     /// Unix seconds.
     pub resets_at: Option<u64>,
+    /// Names a window when its length does not (Antigravity's quota buckets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -98,12 +101,24 @@ fn secs(v: Option<&Value>) -> Option<u64> {
     (f.is_finite() && f >= 0.0).then_some(f as u64)
 }
 
+/// A JSON number or a numeric string.
+fn num(v: Option<&Value>) -> Option<f64> {
+    let v = v?;
+    let f = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())?;
+    f.is_finite().then_some(f)
+}
+
+fn percent(used: f64) -> f64 {
+    used.clamp(0.0, 100.0)
+}
+
 fn claude_window(status: &Value, key: &str, minutes: u32) -> Option<Limit> {
     let w = status.get("rate_limits")?.get(key)?;
     Some(Limit {
         window_minutes: minutes,
         used_percent: w.get("used_percentage")?.as_f64()?,
         resets_at: secs(w.get("resets_at")),
+        label: None,
     })
 }
 
@@ -238,6 +253,7 @@ pub fn parse_codex_line(line: &str) -> Option<(Vec<Limit>, Option<String>)> {
                 window_minutes: w.get("window_minutes")?.as_u64()? as u32,
                 used_percent: w.get("used_percent")?.as_f64()?,
                 resets_at,
+                label: None,
             })
         })
         .collect();
@@ -250,6 +266,138 @@ pub fn parse_codex_line(line: &str) -> Option<(Vec<Limit>, Option<String>)> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some((limits, plan))
+}
+
+/// Antigravity's status line `quota`: one bucket per model family, each with what is left. Only
+/// the quota is read from the payload, never the account fields beside it.
+pub fn parse_antigravity_quota(status: &Value, now: u64) -> Option<Vec<Limit>> {
+    let limits: Vec<Limit> = status
+        .get("quota")?
+        .as_object()?
+        .iter()
+        .filter_map(|(id, b)| {
+            if b.get("disabled").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            let left = num(b.get("remaining_fraction"))?;
+            let resets_at = match b.get("reset_time") {
+                Some(Value::String(s)) if iso_to_unix(s).is_some() => iso_to_unix(s),
+                Some(t) => secs(Some(t)).map(|n| if n > 100_000_000_000 { n / 1000 } else { n }),
+                None => None,
+            }
+            // Rounded to the minute: a countdown recomputed on every report would otherwise
+            // shift by a second each time and wake the UI for nothing.
+            .or_else(|| Some((now + secs(b.get("reset_in_seconds"))? + 30) / 60 * 60));
+            let id_lc = id.to_lowercase();
+            // shortcut: window guessed from the bucket id, 0 when it names none; upgrade once
+            // Antigravity documents a window field.
+            let window_minutes = if ["5h", "five", "hour"].iter().any(|k| id_lc.contains(k)) {
+                300
+            } else if ["week", "7d"].iter().any(|k| id_lc.contains(k)) {
+                10080
+            } else {
+                0
+            };
+            Some(Limit {
+                window_minutes,
+                used_percent: percent((1.0 - left) * 100.0),
+                resets_at,
+                label: Some(id.clone()),
+            })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(limits)
+}
+
+fn kimi_detail(d: &Value, window_minutes: u32) -> Option<Limit> {
+    let limit = num(d.get("limit")).filter(|l| *l > 0.0)?;
+    let used = num(d.get("used")).or_else(|| Some(limit - num(d.get("remaining"))?))?;
+    let reset = d.get("resetTime").or_else(|| d.get("resetAt"));
+    Some(Limit {
+        window_minutes,
+        used_percent: percent(used / limit * 100.0),
+        resets_at: reset.and_then(Value::as_str).and_then(iso_to_unix),
+        label: None,
+    })
+}
+
+fn kimi_window_minutes(w: &Value) -> Option<u32> {
+    let n = num(w.get("duration"))?;
+    let unit = w.get("timeUnit").and_then(Value::as_str)?.to_uppercase();
+    let minutes = if unit.contains("MINUTE") {
+        n
+    } else if unit.contains("HOUR") {
+        n * 60.0
+    } else if unit.contains("DAY") {
+        n * 1440.0
+    } else if unit.contains("SECOND") {
+        n / 60.0
+    } else {
+        n
+    };
+    Some(minutes.round() as u32)
+}
+
+/// The `/coding/v1/usages` response: the top-level `usage` is weekly, `limits` hold rolling
+/// windows (the one nearest 5 h is the session), `usages.limit_month_total` the monthly pool.
+pub fn parse_kimi_usages(v: &Value) -> Option<Vec<Limit>> {
+    let mut limits = Vec::new();
+    let mut session: Option<Limit> = None;
+    for l in v
+        .get("limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let minutes = l.get("window").and_then(kimi_window_minutes).unwrap_or(300);
+        let Some(mapped) = l.get("detail").and_then(|d| kimi_detail(d, minutes)) else {
+            continue;
+        };
+        if session
+            .as_ref()
+            .is_none_or(|s| minutes.abs_diff(300) < s.window_minutes.abs_diff(300))
+        {
+            session = Some(mapped);
+        }
+    }
+    limits.extend(session);
+    limits.extend(v.get("usage").and_then(|d| kimi_detail(d, 10080)));
+    if let Some(m) = v.pointer("/usages/limit_month_total")
+        && let Some(ratio) = num(m.get("used_ratio"))
+    {
+        limits.push(Limit {
+            window_minutes: 43200,
+            used_percent: percent(ratio * 100.0),
+            resets_at: m
+                .get("reset_time")
+                .and_then(Value::as_str)
+                .and_then(iso_to_unix),
+            label: None,
+        });
+    }
+    limits.sort_by_key(|l| l.window_minutes);
+    (!limits.is_empty()).then_some(limits)
+}
+
+/// OpenCode Go's `/zen/go/v1/usage`: rolling (5 h), weekly and monthly meters, each a percent.
+pub fn parse_opencode_go(v: &Value) -> Option<Vec<Limit>> {
+    let usage = v.get("usage")?;
+    let limits: Vec<Limit> = [("rolling", 300), ("weekly", 10080), ("monthly", 43200)]
+        .into_iter()
+        .filter_map(|(key, window_minutes)| {
+            let m = usage.get(key)?;
+            Some(Limit {
+                window_minutes,
+                used_percent: percent(num(m.get("percent"))?),
+                resets_at: m
+                    .get("resetsAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso_to_unix),
+                label: None,
+            })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(limits)
 }
 
 /// An assistant message from Claude Code's transcript: (dedupe key, unix seconds, tokens).
@@ -429,6 +577,88 @@ mod tests {
                 .is_none()
         );
         assert!(parse_codex_line("not json token_count").is_none());
+    }
+
+    #[test]
+    fn antigravity_quota() {
+        let status = json!({
+            "email": "someone@example.com",
+            "plan_tier": "pro",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.75, "reset_time": "2026-11-26T20:49:46Z"},
+                "weekly-claude": {"remaining_fraction": "0.5", "reset_in_seconds": 60},
+                "flash": {"remaining_fraction": 1.0, "reset_time": 2000},
+                "off": {"remaining_fraction": 0.1, "disabled": true},
+                "no-data": {"remaining_amount": 3}
+            }
+        });
+        let limits = parse_antigravity_quota(&status, 1000).unwrap();
+        assert_eq!(limits.len(), 3);
+        let by = |l: &str| {
+            limits
+                .iter()
+                .find(|x| x.label.as_deref() == Some(l))
+                .unwrap()
+        };
+        assert_eq!(
+            (by("gemini-5h").window_minutes, by("gemini-5h").used_percent),
+            (300, 25.0)
+        );
+        assert_eq!(by("gemini-5h").resets_at, Some(1795726186));
+        assert_eq!(
+            (
+                by("weekly-claude").window_minutes,
+                by("weekly-claude").used_percent
+            ),
+            (10080, 50.0)
+        );
+        assert_eq!(by("weekly-claude").resets_at, Some(1080));
+        assert_eq!(
+            (by("flash").window_minutes, by("flash").resets_at),
+            (0, Some(2000))
+        );
+        // Nothing of the account is kept.
+        assert!(!format!("{limits:?}").contains("example.com"));
+        assert!(parse_antigravity_quota(&json!({"quota": {}}), 0).is_none());
+        assert!(parse_antigravity_quota(&json!({}), 0).is_none());
+    }
+
+    #[test]
+    fn kimi_response() {
+        let v = json!({
+            "usage": {"limit": "100", "used": "40", "resetTime": "2026-11-26T20:49:46Z"},
+            "limits": [
+                {"window": {"duration": 1, "timeUnit": "TIME_UNIT_DAY"}, "detail": {"limit": 10, "remaining": 5}},
+                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": {"limit": 20, "remaining": 15}}
+            ],
+            "usages": {"limit_month_total": {"used_ratio": "0.25"}}
+        });
+        let limits = parse_kimi_usages(&v).unwrap();
+        let shape: Vec<_> = limits
+            .iter()
+            .map(|l| (l.window_minutes, l.used_percent))
+            .collect();
+        assert_eq!(shape, [(300, 25.0), (10080, 40.0), (43200, 25.0)]);
+        assert_eq!(limits[1].resets_at, Some(1795726186));
+        assert!(parse_kimi_usages(&json!({"usage": {"limit": 0}})).is_none());
+    }
+
+    #[test]
+    fn opencode_go_response() {
+        let v = json!({"usage": {
+            "rolling": {"status": "ok", "percent": 12.5, "resetsAt": "2026-11-26T20:49:46.869Z"},
+            "weekly": {"percent": 130},
+            "monthly": {"status": "ok"}
+        }});
+        let limits = parse_opencode_go(&v).unwrap();
+        assert_eq!(limits.len(), 2);
+        assert_eq!(
+            (limits[0].window_minutes, limits[0].used_percent),
+            (300, 12.5)
+        );
+        assert_eq!(limits[0].resets_at, Some(1795726186));
+        assert_eq!(limits[1].used_percent, 100.0);
+        assert!(parse_opencode_go(&json!({"error": "x"})).is_none());
     }
 
     #[test]

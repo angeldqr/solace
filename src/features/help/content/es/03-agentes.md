@@ -26,4 +26,4 @@ El anillo junto a cada agente indica **cuánto de su ventana de contexto lleva u
 
 ## Uso
 
-El medidor de arriba muestra tus límites de **Claude (5 horas y semanal)** y de **Codex**, cuándo se reinician, los tokens de hoy y las sesiones activas. Un clic en una sesión te lleva a su panel.
+El medidor de arriba muestra los límites del plan de **Claude, Codex, Antigravity, Kimi Code y OpenCode Go**, cuándo se reinician, los tokens de hoy de Claude y las sesiones activas. El anillo sigue al agente que estás mirando; con varios proveedores, elige uno con los iconos del popover. Un clic en una sesión te lleva a su panel.

@@ -5,7 +5,8 @@ const en = {
   agents: "Agents",
   agentsEmpty: "Agents you start will appear here",
   usage: "Usage",
-  usageEmpty: "Open Claude Code in Solace to see your usage",
+  usageEmpty: "Open an agent in Solace to see its usage",
+  usageShowProvider: "Show {name} usage",
   usageIntegrationOff:
     "Turn on the Claude Code integration in Settings > Agents to read its limits.",
   usage5h: "5-hour",
@@ -160,14 +161,15 @@ const en = {
   integration_codex:
     "Hooks in ~/.codex/hooks.json: exact state, including when Codex asks for approval.",
   integration_antigravity:
-    "Status line in ~/.gemini/antigravity-cli/settings.json (yours keeps showing): exact state and context. Skill in ~/.gemini/config/skills.",
-  integration_kimi: "Hooks in ~/.kimi-code/config.toml: exact state, including approval prompts.",
+    "Status line in ~/.gemini/antigravity-cli/settings.json (yours keeps showing): exact state, context and quota. Skill in ~/.gemini/config/skills.",
+  integration_kimi:
+    "Hooks in ~/.kimi-code/config.toml: exact state, including approval prompts. Plan limits are read from Kimi's server while it runs in Solace.",
   integration_opencode:
-    "Skill in ~/.config/opencode/skills. OpenCode's state and context are read from its screen.",
+    "Skill in ~/.config/opencode/skills. OpenCode's state and context are read from its screen; OpenCode Go plan limits come from its server while it runs in Solace.",
   integrationCodexTrust:
     "Codex runs new hooks only after you approve them: open Codex and type /hooks once.",
   privacyNote:
-    "Solace sends no usage data. Its only requests are to GitHub, to check for and download updates.",
+    "Solace sends no usage data. It connects to GitHub to check for and download updates, and, while Kimi Code or OpenCode Go runs in Solace with its integration on, to that provider's own server to read your plan limits with the sign-in the CLI already saved.",
   notifyAgents: "Notify me when an agent I'm not watching needs me or finishes",
   soundNeedsYou: "Play a sound when an agent needs me",
   soundFinished: "Play a sound when an agent finishes",
@@ -294,7 +296,8 @@ const es: Messages = {
   agents: "Agentes",
   agentsEmpty: "Los agentes que inicies aparecerán aquí",
   usage: "Uso",
-  usageEmpty: "Abre Claude Code en Solace para ver tu uso",
+  usageEmpty: "Abre un agente en Solace para ver su uso",
+  usageShowProvider: "Ver el uso de {name}",
   usageIntegrationOff:
     "Activa la integración con Claude Code en Ajustes > Agentes para leer sus límites.",
   usage5h: "5 horas",
@@ -450,15 +453,15 @@ const es: Messages = {
   integration_codex:
     "Hooks en ~/.codex/hooks.json: estado exacto, incluido cuando Codex pide aprobación.",
   integration_antigravity:
-    "Línea de estado en ~/.gemini/antigravity-cli/settings.json (la tuya se sigue viendo): estado exacto y contexto. Skill en ~/.gemini/config/skills.",
+    "Línea de estado en ~/.gemini/antigravity-cli/settings.json (la tuya se sigue viendo): estado exacto, contexto y cuota. Skill en ~/.gemini/config/skills.",
   integration_kimi:
-    "Hooks en ~/.kimi-code/config.toml: estado exacto, incluidos los permisos que pide.",
+    "Hooks en ~/.kimi-code/config.toml: estado exacto, incluidos los permisos que pide. Los límites del plan se leen del servidor de Kimi mientras se ejecuta en Solace.",
   integration_opencode:
-    "Skill en ~/.config/opencode/skills. El estado y el contexto de OpenCode se leen de su pantalla.",
+    "Skill en ~/.config/opencode/skills. El estado y el contexto de OpenCode se leen de su pantalla; los límites del plan OpenCode Go vienen de su servidor mientras se ejecuta en Solace.",
   integrationCodexTrust:
     "Codex solo ejecuta hooks nuevos cuando los apruebas: abre Codex y escribe /hooks una vez.",
   privacyNote:
-    "Solace no envía datos de uso. Solo se conecta a GitHub para buscar y descargar actualizaciones.",
+    "Solace no envía datos de uso. Se conecta a GitHub para buscar y descargar actualizaciones y, mientras Kimi Code u OpenCode Go se ejecutan en Solace con su integración activada, al servidor de ese proveedor para leer los límites de tu plan con la sesión que el CLI ya guardó.",
   notifyAgents: "Avisarme cuando un agente que no estoy mirando me necesite o termine",
   soundNeedsYou: "Sonar cuando un agente me necesite",
   soundFinished: "Sonar cuando un agente termine",

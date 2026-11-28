@@ -1,7 +1,8 @@
-//! Usage meter: Claude's rate limits arrive from its status line, Codex's and the token totals
-//! are read from the files those tools keep.
+//! Usage meter: Claude's and Antigravity's rate limits arrive from their status lines, Codex's and
+//! the token totals are read from the files those tools keep, and Kimi Code's and OpenCode Go's
+//! come from their servers while the agent runs in a pane with its integration on.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +13,7 @@ use solace_core::agents::ScreenContext;
 use solace_core::terminals::PaneId;
 use solace_core::usage::{
     ClaudeSession, ContextUse, Limit, ProviderUsage, Tokens, parse_agent_status,
-    parse_claude_status,
+    parse_antigravity_quota, parse_claude_status, parse_kimi_usages, parse_opencode_go,
 };
 use solace_infra::usage::{ClaudeLog, CodexCache, CodexContext};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -23,11 +24,14 @@ use crate::{AppState, Shared};
 const TICK: Duration = Duration::from_secs(5);
 const EVERY: Duration = Duration::from_secs(30);
 const FIVE_HOURS: u64 = 5 * 3600;
+/// A provider's server is asked this often, per agent.
+const NET_EVERY: Duration = Duration::from_secs(300);
+const NET_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct UsageState {
-    claude: Option<ProviderUsage>,
-    codex: Option<ProviderUsage>,
+    /// By agent id.
+    providers: BTreeMap<String, ProviderUsage>,
     /// From status lines: (agent id, session).
     sessions: HashMap<PaneId, (String, ClaudeSession)>,
     /// Context of the Codex panes read from its rollouts: (agent id, context).
@@ -104,8 +108,7 @@ impl SessionUsage {
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageView {
-    claude: Option<ProviderUsage>,
-    codex: Option<ProviderUsage>,
+    providers: BTreeMap<String, ProviderUsage>,
     sessions: Vec<SessionUsage>,
     tokens: TokensView,
 }
@@ -162,8 +165,7 @@ pub fn view(state: &AppState) -> UsageView {
         .collect();
     sessions.sort_by_key(|s| s.pane.0);
     UsageView {
-        claude: state.usage.claude.clone(),
-        codex: state.usage.codex.clone(),
+        providers: state.usage.providers.clone(),
         sessions,
         tokens: state.usage.tokens.clone(),
     }
@@ -172,14 +174,11 @@ pub fn view(state: &AppState) -> UsageView {
 /// How full a provider's fullest limit is, ignoring windows that have already reset. `None`
 /// when nothing is known (and always for agents whose usage Solace doesn't read).
 pub fn used_percent(state: &AppState, kind: &str) -> Option<f64> {
-    let usage = match kind {
-        "claude" => &state.usage.claude,
-        "codex" => &state.usage.codex,
-        _ => return None,
-    };
     let now = now_secs();
-    usage
-        .as_ref()?
+    state
+        .usage
+        .providers
+        .get(kind)?
         .limits
         .iter()
         .filter(|l| l.resets_at.is_none_or(|at| at > now))
@@ -195,38 +194,47 @@ pub fn usage_get(state: State<Shared>) -> UsageView {
 /// Keeps the new report only if it says something new, so the status line firing every few
 /// hundred milliseconds doesn't wake the UI.
 fn merge(
-    slot: &mut Option<ProviderUsage>,
+    map: &mut BTreeMap<String, ProviderUsage>,
+    agent: &str,
     limits: Option<Vec<Limit>>,
     plan: Option<String>,
     at: u64,
 ) -> bool {
     let Some(limits) = limits else { return false };
-    if slot
-        .as_ref()
-        .is_some_and(|u| u.limits == limits && (plan.is_none() || u.plan == plan))
-    {
+    let slot = map.get(agent);
+    if slot.is_some_and(|u| u.limits == limits && (plan.is_none() || u.plan == plan)) {
         return false;
     }
-    let plan = plan.or_else(|| slot.as_ref().and_then(|u| u.plan.clone()));
-    *slot = Some(ProviderUsage {
-        limits,
-        plan,
-        updated_at: at,
-    });
+    let plan = plan.or_else(|| slot.and_then(|u| u.plan.clone()));
+    map.insert(
+        agent.to_string(),
+        ProviderUsage {
+            limits,
+            plan,
+            updated_at: at,
+        },
+    );
     true
 }
 
-/// A `solace statusline` report from an agent's pane; only Claude's carries rate limits.
+/// A `solace statusline` report from an agent's pane; Claude's and Antigravity's carry limits.
 pub fn report(app: &AppHandle, pane: Option<PaneId>, agent: &str, status: &Value) {
-    let (limits, session) = if agent == "claude" {
-        parse_claude_status(status)
-    } else {
-        (None, parse_agent_status(agent, status))
+    let (limits, session) = match agent {
+        "claude" => parse_claude_status(status),
+        "antigravity" => (
+            parse_antigravity_quota(status, now_secs()),
+            parse_agent_status(agent, status),
+        ),
+        _ => (None, parse_agent_status(agent, status)),
     };
+    let plan = (agent == "antigravity")
+        .then(|| status.get("plan_tier")?.as_str().map(str::to_string))
+        .flatten();
     let session = (agent.to_string(), session);
     let state = app.state::<Shared>();
     let mut state = state.lock().unwrap();
-    let mut changed = merge(&mut state.usage.claude, limits, None, now_secs() * 1000);
+    let at = now_secs() * 1000;
+    let mut changed = merge(&mut state.usage.providers, agent, limits, plan, at);
     if let Some(pane) = pane
         && state.usage.sessions.get(&pane) != Some(&session)
     {
@@ -245,6 +253,98 @@ pub fn report(app: &AppHandle, pane: Option<PaneId>, agent: &str, status: &Value
     }
     if changed {
         let _ = app.emit("usage", view(&state));
+    }
+}
+
+/// Agents with a server-side meter that run in some pane, and whose integration is on.
+fn networked_agents(app: &AppHandle) -> Vec<&'static str> {
+    let Ok(home) = crate::settings::home() else {
+        return Vec::new();
+    };
+    let state = app.state::<Shared>();
+    let state = state.lock().unwrap();
+    let mut kinds: Vec<&'static str> = state
+        .agents
+        .keys()
+        .filter_map(|&pane| Some(crate::agents::agent_in(&state, pane)?.0))
+        .filter(|a| ["kimi", "opencode"].contains(a))
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds.retain(|a| solace_infra::integrations::installed(a, &home));
+    kinds
+}
+
+fn read_json(path: PathBuf) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The sign-in Kimi Code saved. Skipped when the token is about to expire (the CLI refreshes it on
+/// next use) or when an env override points the CLI elsewhere, so the token never goes to a host
+/// it was not issued for.
+fn kimi_token() -> Option<String> {
+    let overridden = [
+        "KIMI_CODE_BASE_URL",
+        "KIMI_CODE_OAUTH_HOST",
+        "KIMI_OAUTH_HOST",
+    ]
+    .iter()
+    .any(|k| std::env::var_os(k).is_some());
+    if overridden {
+        return None;
+    }
+    // shortcut: an `oauth_host` in config.toml is not checked, upgrade if Kimi users report 401s.
+    let creds =
+        read_json(home_dir("KIMI_CODE_HOME", ".kimi-code")?.join("credentials/kimi-code.json"))?;
+    let expires = creds.get("expires_at")?.as_f64()? as u64;
+    let token = creds.get("access_token")?.as_str()?;
+    (expires > now_secs() + 5 && !token.is_empty()).then(|| token.to_string())
+}
+
+/// OpenCode 1.x's `/connect` key for the Go plan.
+// shortcut: OPENCODE_API_KEY and OpenCode 2's SQLite store are not read, upgrade on demand.
+fn opencode_go_key() -> Option<String> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(crate::settings::home().ok()?.join(".local/share")))?;
+    let auth = read_json(base.join("opencode/auth.json"))?;
+    let entry = auth.get("opencode-go")?;
+    if entry.get("type")?.as_str()? != "api" {
+        return None;
+    }
+    Some(entry.get("key")?.as_str()?.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+/// GET with a bearer token. Nothing of the token or the failure is kept: callers only learn
+/// whether a JSON answer came back.
+fn fetch(url: &str, token: &str) -> Option<Value> {
+    // rustls panics without a process-wide provider; the updater installs it lazily, so may we.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    tauri::async_runtime::block_on(async {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(NET_TIMEOUT)
+            .build()
+            .ok()?;
+        let res = client.get(url).bearer_auth(token).send().await.ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        res.json().await.ok()
+    })
+}
+
+fn fetch_limits(agent: &str) -> Option<Vec<Limit>> {
+    match agent {
+        "kimi" => parse_kimi_usages(&fetch(
+            "https://api.kimi.com/coding/v1/usages",
+            &kimi_token()?,
+        )?),
+        "opencode" => parse_opencode_go(&fetch(
+            "https://opencode.ai/zen/go/v1/usage",
+            &opencode_go_key()?,
+        )?),
+        _ => None,
     }
 }
 
@@ -272,6 +372,8 @@ pub fn watch(app: AppHandle) {
     let codex_home = home_dir("CODEX_HOME", ".codex");
     let projects = home_dir("CLAUDE_CONFIG_DIR", ".claude").map(|d| d.join("projects"));
     let mut heavy: Option<std::time::Instant> = None;
+    let mut asked: HashMap<&str, std::time::Instant> = HashMap::new();
+    let mut served: Vec<(&str, Vec<Limit>)> = Vec::new();
     let mut codex_usage = None;
     let mut tokens = None;
     loop {
@@ -288,8 +390,8 @@ pub fn watch(app: AppHandle) {
                 .lock()
                 .unwrap()
                 .usage
-                .claude
-                .as_ref()
+                .providers
+                .get("claude")
                 .and_then(|u| u.limits.iter().find(|l| l.window_minutes == 300)?.resets_at);
             // The 5-hour block ends at the reset; if unknown, approximate with the last 5 hours.
             let block_start = reset
@@ -304,6 +406,15 @@ pub fn watch(app: AppHandle) {
                     .map(|(hour, tokens)| Hour { hour, tokens })
                     .collect(),
             });
+        }
+        for agent in networked_agents(&app) {
+            if asked.get(agent).is_some_and(|t| t.elapsed() < NET_EVERY) {
+                continue;
+            }
+            asked.insert(agent, std::time::Instant::now());
+            if let Some(limits) = fetch_limits(agent) {
+                served.push((agent, limits));
+            }
         }
         let contexts: HashMap<PaneId, (String, ContextUse)> = context_panes(&app)
             .into_iter()
@@ -324,8 +435,12 @@ pub fn watch(app: AppHandle) {
             if let Some(t) = tokens.take() {
                 state.usage.tokens = t;
             }
-            if codex_usage.is_some() {
-                state.usage.codex = codex_usage.take();
+            let at = now * 1000;
+            if let Some(codex) = codex_usage.take() {
+                state.usage.providers.insert("codex".into(), codex);
+            }
+            for (agent, limits) in served.drain(..) {
+                merge(&mut state.usage.providers, agent, Some(limits), None, at);
             }
             let after = view(&state);
             if before != after {

@@ -1,7 +1,10 @@
 import { Popover } from "@base-ui/react/popover";
 import { Gauge } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
+import { useAgents } from "../../shared/agents";
 import { t } from "../../shared/i18n";
+import { activeSpace, activeTab, useSession } from "../../shared/session";
+import { AgentIcon } from "../../shared/ui/AgentIcon";
 import { Tooltip } from "../../shared/ui/Tooltip";
 import { useNow } from "../../shared/useNow";
 import { headline, startUsage, tone, useUsage } from "./usage";
@@ -40,7 +43,10 @@ export function UsageButton() {
   const view = useUsage((s) => s.view);
   useEffect(startUsage, []);
   const now = useNow(30_000);
-  const percent = headline(view, now);
+  const pane = useSession((s) => activeTab(activeSpace(s.view))?.focused);
+  const focused = useAgents((s) => s.list.find((a) => a.pane === pane)?.agent);
+  const top = headline(view, now, focused);
+  const percent = top?.percent ?? null;
   const [open, setOpen] = useState(false);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -57,6 +63,7 @@ export function UsageButton() {
           ) : (
             <>
               <Ring percent={percent} />
+              {top && <AgentIcon agent={top.agent} className="size-3.5" />}
               <span className="tabular-nums">{Math.round(percent)}%</span>
             </>
           )}
@@ -66,7 +73,7 @@ export function UsageButton() {
         <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
           <Popover.Popup className="glass w-80 rounded-xl border border-line p-4 shadow-black/40 shadow-xl outline-none transition-[opacity,scale] duration-(--motion-duration) data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0">
             <Suspense fallback={null}>
-              <UsagePopover view={view} onFocusPane={() => setOpen(false)} />
+              <UsagePopover view={view} focused={focused} onFocusPane={() => setOpen(false)} />
             </Suspense>
           </Popover.Popup>
         </Popover.Positioner>

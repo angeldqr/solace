@@ -1,18 +1,10 @@
 import { useEffect, useState } from "react";
+import { INTEGRATIONS } from "../../../shared/agents";
 import { type MessageKey, t } from "../../../shared/i18n";
 import { api } from "../../../shared/ipc";
 import { AgentIcon } from "../../../shared/ui/AgentIcon";
 import { Switch } from "../../../shared/ui/Switch";
 import { Card, Hint, Row, Section } from "../layout";
-
-/** The CLIs Solace integrates with, in the order shown. */
-const INTEGRATIONS: { id: string; name: string }[] = [
-  { id: "claude", name: "Claude Code" },
-  { id: "codex", name: "Codex" },
-  { id: "antigravity", name: "Antigravity CLI" },
-  { id: "kimi", name: "Kimi Code" },
-  { id: "opencode", name: "OpenCode" },
-];
 
 export function Agents() {
   const [installed, setInstalled] = useState<string[] | null>(null);

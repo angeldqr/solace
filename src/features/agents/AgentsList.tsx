@@ -72,11 +72,11 @@ function AgentRow(props: {
   elapsed: string;
 }) {
   const ctx = useUsage((s) => s.view?.sessions.find((x) => x.pane === props.agent.pane));
-  const fiveHour = useUsage((s) => s.view?.claude?.limits.find((l) => l.windowMinutes === 300));
+  const fiveHour = useUsage((s) =>
+    s.view?.providers[props.agent.agent]?.limits.find((l) => l.windowMinutes === 300),
+  );
   // Near the end of its rope: suggest carrying on with another CLI.
-  const urgent =
-    (ctx?.percent ?? 0) >= 90 ||
-    (props.agent.agent === "claude" && (fiveHour?.usedPercent ?? 0) >= 95);
+  const urgent = (ctx?.percent ?? 0) >= 90 || (fiveHour?.usedPercent ?? 0) >= 95;
   const context =
     ctx?.percent != null && ctx.limit !== null
       ? t("contextOf", { pct: Math.round(ctx.percent), limit: compact(ctx.limit) }) +

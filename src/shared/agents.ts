@@ -4,6 +4,15 @@ import { create } from "zustand";
 import type { PaneId } from "./ipc";
 import { current, useSession } from "./session";
 
+/** The CLIs Solace integrates with, in the order shown. */
+export const INTEGRATIONS: { id: string; name: string }[] = [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
+  { id: "antigravity", name: "Antigravity CLI" },
+  { id: "kimi", name: "Kimi Code" },
+  { id: "opencode", name: "OpenCode" },
+];
+
 export type AgentState = "idle" | "working" | "blocked";
 
 export interface AgentView {

@@ -26,4 +26,4 @@ The ring next to each agent shows **how much of its context window it has used**
 
 ## Usage
 
-The meter at the top shows your **Claude (5-hour and weekly)** and **Codex** limits, when they reset, today's tokens and the active sessions. Click a session to jump to its pane.
+The meter at the top shows the plan limits of **Claude, Codex, Antigravity, Kimi Code and OpenCode Go**, when they reset, today's Claude tokens and the active sessions. The ring follows the agent you are looking at; with several providers, pick one with the icons in the popover. Click a session to jump to its pane.

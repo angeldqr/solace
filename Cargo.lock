@@ -4188,6 +4188,8 @@ dependencies = [
  "getrandom 0.4.3",
  "log",
  "notify",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "solace-core",
