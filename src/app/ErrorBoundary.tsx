@@ -20,7 +20,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
     if (!error) return this.props.children;
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-4 bg-canvas p-8 text-center text-fg">
-        <img src="/solace-mark.svg" alt="" className="size-12" />
+        <img src="/solace-mark.png" alt="" className="size-12" />
         <h1 className="font-medium text-lg">{t("uiCrashedTitle")}</h1>
         <p className="text-fg-muted text-sm">{t("uiCrashedBody")}</p>
         <div className="flex gap-2">

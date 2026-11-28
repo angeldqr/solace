@@ -223,7 +223,7 @@ function EmptyState(props: {
 }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-6 pb-11 text-center">
-      <img src="/solace.svg" alt="" className="size-14" />
+      <img src="/solace.png" alt="" className="size-14" />
       <div className="space-y-2">
         <h1 className="font-semibold text-2xl text-fg tracking-tight">{props.title}</h1>
         {props.body && (

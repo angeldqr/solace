@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/solace.svg" alt="Solace" width="96" height="96">
+  <img src="public/solace.png" alt="Solace" width="96" height="96">
 </p>
 
 <h1 align="center">Solace</h1>
