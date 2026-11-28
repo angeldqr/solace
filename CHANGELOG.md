@@ -2,6 +2,52 @@
 
 Todas las versiones publicadas de Solace. Las notas completas de cada una están en [GitHub Releases](https://github.com/angeldqr/solace/releases).
 
+## 1.1.0 — 2026-11-28
+
+**Novedades**
+
+- **Integración con Codex, Kimi Code y Antigravity CLI:** en _Ajustes > Agentes_ hay un interruptor por CLI. Con él, cada agente le dice a Solace exactamente qué está haciendo, incluso cuando te pide permiso, y aprende a usar el comando `solace`. OpenCode recibe la skill. Tu configuración se conserva y se guarda una copia antes del primer cambio. Para Codex, después de activarlo, ábrelo y escribe `/hooks` una vez para aprobarlo.
+- **Continuar en otro CLI (⇄):** cuando un agente se acerca a su límite de uso o de contexto, el botón ⇄ junto a él se resalta. Escribe una nota de dónde quedó, y el CLI que elijas arranca a su lado en la misma carpeta y sigue desde esa nota.
+- **Verificación automática en Solace Tasks:** antes de dar una tarea por terminada, Solace corre los tests, el lint y el typecheck del proyecto en su carpeta. Si algo falla, el agente recibe el error para corregirlo. El tablero muestra ✓ o ✗.
+- **Aviso de choques:** si dos tareas en paralelo tocan los mismos archivos, Solace te avisa a tiempo y sugiere en qué orden fusionarlas.
+- **Ayuda (F1):** una guía paso a paso de todo Solace, en español e inglés, con frases de ejemplo para pedirle cosas a tu agente. Se abre sola la primera vez.
+- **Nueve temas nuevos:** Catppuccin, Rosé Pine, Tokyo Night, Kanagawa, Everforest, Flexoki, GitHub, Nord y Dracula.
+- **Sonido de aviso** cuando un agente te necesita (y, si quieres, también cuando termina), con control de volumen.
+- **Nuevo logo:** el monograma SL en blanco y negro con relieve.
+
+**Correcciones**
+
+- El anillo de contexto de Claude ya no marca 0 % después de `/compact`: muestra "—" hasta la siguiente respuesta, o el valor real al momento si escribes `/context`.
+- Discord muestra el logo nuevo.
+- OpenCode ya recibe su primer mensaje cuando lo abre otro agente o una tarea.
+
+**Nota:** Windows puede seguir mostrando el ícono anterior en la barra de tareas hasta que reinicies el equipo.
+
+## 1.0.0 — 2026-11-27
+
+**Novedades**
+
+- **Contexto de cada agente:** un anillo junto a cada agente muestra cuánto contexto lleva usado y su límite (Claude Code, Codex y OpenCode). Las sesiones activas aparecen también en el medidor de uso; un clic te lleva a su panel.
+- **Abre cualquier CLI desde "+":** la flecha junto al botón "+" lista los agentes instalados (Claude Code, Codex, Antigravity CLI, OpenCode…) y abre una pestaña con el que elijas.
+- **Antigravity CLI** reemplaza a Gemini CLI.
+- **Revisión cruzada en Solace Tasks:** después de repartir tareas en paralelo, los agentes pueden revisar la rama de otro (por ejemplo, Codex revisa lo de Claude) y corregir lo que encuentren.
+- **Shift+Enter** inserta un salto de línea en Claude Code, Codex y OpenCode.
+- **Imágenes en Cambios:** vista Antes / Después.
+- **Clic derecho en la terminal:** copia lo seleccionado o pega; se quitó el menú del navegador.
+- **Pantalla de error y registros:** si la interfaz falla, puedes recargarla sin perder tus terminales. _Ajustes > Acerca de > Abrir carpeta de registros._
+
+**Seguridad**
+
+- Cada terminal tiene un token propio para el CLI `solace`: los agentes de una tarea solo pueden informar su resultado y nadie escribe en tus terminales sin permiso.
+- Los worktrees de las tareas no pueden salir de la carpeta del repositorio, y abrir archivos ya no sigue enlaces fuera del espacio.
+
+**Instalador**
+
+- Refresca el ícono de Windows al instalar.
+- Al desinstalar quita de `~/.claude` los hooks, la status line y la skill de Solace, y restaura tu status line.
+
+**Actualización:** si tienes la 0.0.3 o posterior en Windows o macOS, o el AppImage en Linux, Solace la descargará sola y te ofrecerá "Reiniciar para actualizar", o búscala en _Ajustes > Acerca de_. El `.deb` se actualiza a mano.
+
 ## 0.0.17 — 2026-11-27
 
 **Novedades**
