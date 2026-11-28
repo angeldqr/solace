@@ -40,6 +40,8 @@ pub struct AppState {
     callers: HashMap<String, orchestration::Caller>,
     /// The pane that opened each pane through the API, so it may type into it.
     creators: HashMap<PaneId, PaneId>,
+    /// When the user last typed into each pane, and whether that ended with Enter.
+    typed: HashMap<PaneId, (std::time::Instant, bool)>,
 }
 
 /// Where the `solace` CLI reaches this app; fixed for the life of the process.
@@ -130,6 +132,7 @@ pub fn run() {
                 batches: Vec::new(),
                 callers: HashMap::new(),
                 creators: HashMap::new(),
+                typed: HashMap::new(),
             }));
             files::sync_watchers(&app.state::<Shared>().lock().unwrap());
             let handle = app.handle().clone();

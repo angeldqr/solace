@@ -86,13 +86,14 @@ enum PaneCommand {
 
 #[derive(Subcommand)]
 enum AgentCommand {
-    /// Split this pane and start an agent in it.
+    /// Start an agent in a new background tab.
     Start {
         name: String,
         /// claude, codex, antigravity, qwen, kimi, opencode, copilot, cursor or amp.
         #[arg(long)]
         kind: String,
-        #[arg(long)]
+        /// Accepted from older scripts; agents open in their own tab.
+        #[arg(long, hide = true)]
         down: bool,
         /// First task, sent once the agent is ready.
         #[arg(long)]
@@ -246,15 +247,11 @@ fn request(command: Command) -> Result<Request, String> {
         Command::Pane(PaneCommand::Read { target, lines }) => Request::PaneRead { target, lines },
         Command::Pane(PaneCommand::Close { target }) => Request::PaneClose { target },
         Command::Agent(AgentCommand::Start {
-            name,
-            kind,
-            down,
-            prompt,
+            name, kind, prompt, ..
         }) => Request::AgentStart {
             name,
             kind,
             from: caller_pane(),
-            direction: direction(down),
             prompt,
         },
         Command::Agent(AgentCommand::Prompt {

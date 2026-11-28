@@ -17,17 +17,18 @@ Algunas variantes útiles:
 ## Qué pasa
 
 1. En **Agentes** aparece un grupo `Tasks · <lote>` con una fila por tarea y una barra de progreso.
-2. Cada tarea abre su panel y su rama `solace/<lote>-<n>-…` en `.solace/worktrees/` (ignorado por git).
+2. Cada tarea abre en su propia **pestaña en segundo plano** (tu pantalla no se mueve), con su rama `solace/<lote>-<n>-…` en `.solace/worktrees/` (ignorado por git).
 3. Antes de empezar, cada agente busca skills que le ayuden. Solo **sugiere** instalar nuevas; nunca instala nada.
 4. Al terminar, Solace **verifica** cada tarea (tests, lint, typecheck) y marca ✓ o ✗.
 5. Si dos tareas tocan los mismos archivos, verás **⚠** y un aviso.
 6. Tu agente te resume lo que hizo cada una. **Nada se fusiona sin que lo pidas.**
-7. Al final: _"Fusiona en el orden sugerido y limpia"_.
+7. Cuando todas terminan, Solace **escribe un aviso en el panel de tu agente** para que informe sin estar consultando. Si estás escribiendo, espera a que envíes tu mensaje.
+8. Al final: _"Fusiona en el orden sugerido y limpia"_.
 
 ## Requisitos
 
 - La carpeta debe ser un repositorio git con al menos un commit. Los agentes parten del último commit, así que tus cambios sin commit no entran.
-- Cada agente puede pedirte que **confíes en la carpeta** la primera vez. Responde en su panel y sigue solo.
+- Si el repositorio ya es de confianza en ese CLI (Claude Code, Antigravity, Kimi Code), sus worktrees **heredan la confianza** y arrancan sin preguntar. Si no, el agente puede pedirte que **confíes en la carpeta** la primera vez: responde en su pestaña y sigue solo.
 
 ## ¿Un proyecto o varios?
 

@@ -9,14 +9,18 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use solace_core::agents::{AgentDef, AgentState, catalog};
 use solace_core::tasks::{
-    TaskSpec, TaskStatus, Tree, batch_id, branch, grid_plan, pick_kind, validate, worker_prompt,
+    TaskSpec, TaskStatus, Tree, Wake, batch_id, branch, pick_kind, validate, wake, wake_line,
+    worker_prompt,
 };
 use solace_core::terminals::PaneId;
 use solace_infra::git;
+use solace_infra::integrations::trust_worktree;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::agents::agent_in;
-use crate::orchestration::{Launched, close, focused_pane, launch, split, wait_until, with_state};
+use crate::orchestration::{
+    Launched, close, focused_pane, launch, open_pane, wait_until, with_state,
+};
 use crate::usage::used_percent;
 use crate::{AppState, Shared};
 
@@ -39,6 +43,8 @@ pub struct Batch {
     base: Option<String>,
     created: u64,
     tasks: Vec<Task>,
+    /// The lead has been told, or needs no telling, that every task finished.
+    announced: bool,
 }
 
 pub struct Task {
@@ -181,6 +187,39 @@ pub fn observe(s: &mut AppState) -> bool {
         t.gone = gone;
     }
     changed
+}
+
+/// A lead that typed this recently may be mid-message.
+const DRAFT_WITHIN: Duration = Duration::from_secs(5);
+
+/// Notices to type into leads whose batch has just finished. A lead that is busy or being typed
+/// to is asked again on the next call; a lead that is gone is forgotten.
+pub fn wake_lines(s: &mut AppState) -> Vec<(PaneId, String)> {
+    let mut lines = Vec::new();
+    for i in 0..s.batches.len() {
+        let b = &s.batches[i];
+        if b.announced || !b.tasks.iter().all(|t| status_of(s, t).finished()) {
+            continue;
+        }
+        let state = b.lead.and_then(|p| agent_in(s, p)).map(|(_, state)| state);
+        let drafting = b
+            .lead
+            .and_then(|p| s.typed.get(&p))
+            .is_some_and(|(at, enter)| !enter || at.elapsed() < DRAFT_WITHIN);
+        let done = b
+            .tasks
+            .iter()
+            .filter(|t| status_of(s, t) == TaskStatus::Done)
+            .count();
+        let line = b.lead.map(|p| (p, wake_line(&b.id, done, b.tasks.len())));
+        match wake(state, drafting) {
+            Wake::Later => continue,
+            Wake::Now => lines.extend(line),
+            Wake::Skip => {}
+        }
+        s.batches[i].announced = true;
+    }
+    lines
 }
 
 fn batch_view(s: &AppState, b: &Batch) -> BatchView {
@@ -424,25 +463,24 @@ pub fn start(
         worktrees.resize(n, None);
     }
 
-    let mut panes: Vec<Option<PaneId>> = vec![Some(ctx.lead)];
+    let home = if ctx.wsl {
+        None
+    } else {
+        crate::settings::home().ok()
+    };
     let mut tasks: Vec<Task> = Vec::new();
-    for (i, (at, direction)) in grid_plan(n).into_iter().enumerate() {
+    for i in 0..n {
         let id = format!("{}-{}", ctx.batch, i + 1);
         let place = worktrees[i].as_deref().unwrap_or(&folder);
-        let parent = panes[at].or(Some(ctx.lead));
-        let opened = split(
-            app,
-            parent,
-            direction,
-            Some(&id),
-            Some(place),
-            &[("SOLACE_TASK_ID", id.clone())],
-        );
+        let mut env = vec![("SOLACE_TASK_ID", id.clone())];
+        if let (Some(home), Some(top), Some(tree)) = (&home, &top, &worktrees[i]) {
+            env.extend(trust_worktree(&ctx.kinds[i].id, home, top, tree));
+        }
+        let opened = open_pane(app, Some(ctx.lead), None, Some(&id), Some(place), &env);
         let (pane, error) = match opened {
             Ok(pane) => (Some(pane), None),
             Err(err) => (None, Some(err)),
         };
-        panes.push(pane);
         tasks.push(Task {
             id,
             title: specs[i].title.trim().to_string(),
@@ -470,6 +508,7 @@ pub fn start(
         "batch": ctx.batch,
         "base": base,
         "warnings": warnings,
+        "next": "End your turn; Solace types a notice into this pane when every task has finished.",
         "tasks": tasks.iter().map(|t| json!({
             "id": t.id, "title": t.title, "kind": t.kind, "pane": t.pane,
             "branch": t.branch, "worktree": t.worktree.as_deref().map(shown), "error": t.error,
@@ -501,6 +540,7 @@ pub fn start(
             base,
             created: now_ms(),
             tasks,
+            announced: false,
         });
         emit(app, s);
     });
@@ -785,6 +825,9 @@ pub fn wait(
         })
     });
     with_state(app, |s| {
+        if finished && let Some(b) = s.batches.iter_mut().find(|b| b.id == id) {
+            b.announced = true;
+        }
         let batch = s
             .batches
             .iter()

@@ -131,8 +131,12 @@ pub fn watch(app: AppHandle) {
         if crate::tasks::observe(&mut state) {
             let _ = app.emit("tasks", crate::tasks::views(&state));
         }
+        let wakes = crate::tasks::wake_lines(&mut state);
         let (enabled, locale) = (state.settings.notifications, state.locale.clone());
         drop(state);
+        for (pane, line) in wakes {
+            let _ = crate::orchestration::submit(&app, pane, &line);
+        }
         if !notices.is_empty() {
             deliver(&app, notices, &locale, enabled);
         }

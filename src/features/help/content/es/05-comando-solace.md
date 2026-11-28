@@ -4,13 +4,13 @@ Dentro de cualquier terminal de Solace existe el comando `solace`. Lo usan sobre
 
 ## Agentes
 
-| Comando                                                | Qué hace                                                                                                                       |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `solace agent start revisor --kind codex`              | Divide tu panel y abre Codex en él, con el nombre "revisor". `--down` lo pone abajo; `--prompt "..."` le da una primera tarea. |
-| `solace agent prompt revisor "Revisa src/auth" --wait` | Le envía un mensaje y espera a que termine; devuelve su pantalla.                                                              |
-| `solace agent wait revisor`                            | Espera a que quede inactivo o te necesite.                                                                                     |
-| `solace agent list`                                    | Todos los agentes: panel, nombre, tipo y estado.                                                                               |
-| `solace agent handoff <panel> --to codex`              | Pasa el trabajo a otro CLI (mira _Relevo_).                                                                                    |
+| Comando                                                | Qué hace                                                                                                             |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `solace agent start revisor --kind codex`              | Abre Codex en una pestaña nueva en segundo plano, con el nombre "revisor". `--prompt "..."` le da una primera tarea. |
+| `solace agent prompt revisor "Revisa src/auth" --wait` | Le envía un mensaje y espera a que termine; devuelve su pantalla.                                                    |
+| `solace agent wait revisor`                            | Espera a que quede inactivo o te necesite.                                                                           |
+| `solace agent list`                                    | Todos los agentes: panel, nombre, tipo y estado.                                                                     |
+| `solace agent handoff <panel> --to codex`              | Pasa el trabajo a otro CLI (mira _Relevo_).                                                                          |
 
 Tipos: `claude`, `codex`, `antigravity`, `kimi`, `opencode`, `qwen`, `copilot`, `cursor`, `amp`.
 

@@ -82,7 +82,7 @@ pub fn system_toasts_enabled() -> bool {
     solace_infra::system::toasts_enabled()
 }
 
-fn home() -> Result<PathBuf, String> {
+pub(crate) fn home() -> Result<PathBuf, String> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)

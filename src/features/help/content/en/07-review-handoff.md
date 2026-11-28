@@ -17,7 +17,7 @@ Running out of Claude, or about to fill the context? Don't start over.
 1. Hover the agent in the left bar and click **⇄**. It lights up by itself when the agent is near its limit.
 2. Pick the CLI to continue with.
 3. Solace asks the current agent for a **handoff note** in `.solace/handoff-<pane>.md`: the goal, what's done, what's left and how to check it. If the agent no longer answers, Solace writes the note from git.
-4. The new CLI opens beside it, in the same folder, reads the note and carries on.
+4. The new CLI opens in a new tab, in the same folder, reads the note and carries on.
 
 You can also just tell the agent: _"Continue in Codex, I'm running out of Claude"_.
 

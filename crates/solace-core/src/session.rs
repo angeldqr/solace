@@ -85,6 +85,14 @@ impl Session {
 
     /// Adds a tab with a single new pane and makes it active.
     pub fn new_tab(&mut self, space: SpaceId) -> Option<PaneId> {
+        let pane = self.new_tab_unfocused(space)?;
+        let space = self.space_mut(space)?;
+        space.active_tab = space.tabs.last().map(|t| t.id);
+        Some(pane)
+    }
+
+    /// Adds a tab with a single new pane and leaves the active tab and space as they are.
+    pub fn new_tab_unfocused(&mut self, space: SpaceId) -> Option<PaneId> {
         self.space_mut(space)?;
         let tab = TabId(self.next_id());
         let pane = PaneId(self.next_id());
@@ -94,7 +102,6 @@ impl Session {
             layout: Layout::leaf(pane),
             focused: pane,
         });
-        space.active_tab = Some(tab);
         Some(pane)
     }
 
@@ -270,6 +277,24 @@ mod tests {
         assert_eq!(s.spaces[0].active_tab, before.spaces[0].active_tab);
         assert_eq!(s.spaces[0].tabs[1].focused, user_pane);
         assert_eq!(s.spaces[0].tabs[0].focused, agent_pane);
+    }
+
+    #[test]
+    fn background_tabs_leave_focus_alone() {
+        let mut s = Session::default();
+        let a = s.open_space(PathBuf::from("/a"));
+        s.open_space(PathBuf::from("/b"));
+        s.activate_space(a);
+        let (tab, space) = (s.spaces[0].active_tab, s.active_space);
+
+        let pane = s.new_tab_unfocused(a).unwrap();
+        assert_eq!(s.spaces[0].tabs.len(), 2);
+        assert_eq!(s.spaces[0].active_tab, tab);
+        assert_eq!(s.active_space, space);
+        assert_eq!(s.pane_root(pane), Some(Path::new("/a")));
+
+        s.close_pane(pane);
+        assert_eq!(s.spaces[0].tabs.len(), 1);
     }
 
     #[test]

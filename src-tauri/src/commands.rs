@@ -326,7 +326,12 @@ fn shell_exited(app: &AppHandle, pane: PaneId, code: Option<u32>) {
 /// False when the pane has no shell (it ended), so the UI can offer to start a new one.
 #[tauri::command]
 pub fn pty_write(state: State<Shared>, pane: PaneId, data: String) -> bool {
-    let state = state.lock().unwrap();
+    let mut state = state.lock().unwrap();
+    // Escape sequences (focus reports, terminal replies, arrows) aren't a message being typed.
+    if !data.starts_with('\x1b') {
+        let enter = data.contains('\r');
+        state.typed.insert(pane, (std::time::Instant::now(), enter));
+    }
     let pty = state.ptys.get(&pane);
     if let Some(pty) = pty {
         pty.write(data.into_bytes());

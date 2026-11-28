@@ -53,7 +53,6 @@ pub enum Request {
         name: String,
         kind: String,
         from: Option<PaneId>,
-        direction: Direction,
         prompt: Option<String>,
     },
     #[serde(rename = "agent.prompt")]

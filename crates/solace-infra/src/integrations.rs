@@ -534,6 +534,131 @@ pub fn installed(agent: &str, home: &Path) -> bool {
     }
 }
 
+/// Paths compared as folder names: one separator style, no verbatim prefix, and no case on
+/// Windows.
+fn norm(path: &str) -> String {
+    let p = path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    if cfg!(windows) {
+        p.to_lowercase()
+    } else {
+        p.to_string()
+    }
+}
+
+/// Claude Code's own lock on `~/.claude.json`: a directory, so creating it is atomic.
+struct ClaudeLock(PathBuf);
+
+impl ClaudeLock {
+    fn take(path: PathBuf) -> Option<Self> {
+        for attempt in 1..=4u64 {
+            if fs::create_dir(&path).is_ok() {
+                return Some(ClaudeLock(path));
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(50 * attempt));
+            }
+        }
+        None
+    }
+}
+
+impl Drop for ClaudeLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn trust_claude(home: &Path, top: &Path, worktree: &Path) -> Option<()> {
+    let file = home.join(".claude.json");
+    // Claude's own variable can move its config; shortcut: this ignores CLAUDE_CONFIG_DIR like
+    // ClaudePaths::in_home, upgrade when that is supported.
+    read_settings(&file).ok()?;
+    let _lock = ClaudeLock::take(home.join(".claude.json.lock"))?;
+    let mut config = read_settings(&file).ok()?;
+    let top = norm(&top.to_string_lossy());
+    let projects = config.get_mut("projects")?.as_object_mut()?;
+    let trusted = projects
+        .iter()
+        .any(|(key, v)| norm(key) == top && v["hasTrustDialogAccepted"] == true);
+    if !trusted {
+        return None;
+    }
+    let key = worktree.to_string_lossy();
+    let key = key.strip_prefix(r"\\?\").unwrap_or(&key).replace('\\', "/");
+    let entry = projects.entry(key).or_insert_with(|| json!({}));
+    if entry["hasTrustDialogAccepted"] == true {
+        return None;
+    }
+    entry
+        .as_object_mut()?
+        .insert("hasTrustDialogAccepted".into(), true.into());
+    crate::persist::save(&fs::canonicalize(&file).ok()?, &config).ok()
+}
+
+fn trust_antigravity(home: &Path, top: &Path, worktree: &Path) -> Option<()> {
+    let path = agy_settings(home);
+    let mut settings = read_settings(&path).ok()?;
+    let top = norm(&top.to_string_lossy());
+    let list = settings.get_mut("trustedWorkspaces")?.as_array_mut()?;
+    let covers = |t: &Value| {
+        t.as_str()
+            .is_some_and(|t| Path::new(&top).starts_with(norm(t)))
+    };
+    if !list.iter().any(covers) {
+        return None;
+    }
+    let shown = worktree.to_string_lossy();
+    let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string();
+    if list
+        .iter()
+        .any(|t| t.as_str().is_some_and(|t| norm(t) == norm(&shown)))
+    {
+        return None;
+    }
+    list.push(Value::String(shown));
+    write_settings(&path, &settings).ok()
+}
+
+fn kimi_trusts(home: &Path, top: &Path) -> bool {
+    let top = norm(&top.to_string_lossy());
+    let Ok(entries) = fs::read_dir(home.join(".kimi-code").join("workspace-trust")) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        fs::read_to_string(e.path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["root"].as_str().map(|r| norm(r) == top))
+            .unwrap_or(false)
+    })
+}
+
+/// Makes a task's worktree inherit the folder trust its repository already has in `kind`'s CLI,
+/// so a worker doesn't sit on a trust dialog. Returns extra variables for the pane's environment.
+/// Nothing is trusted that the user hasn't already trusted.
+pub fn trust_worktree(
+    kind: &str,
+    home: &Path,
+    top: &Path,
+    worktree: &Path,
+) -> Vec<(&'static str, String)> {
+    match kind {
+        "claude" => {
+            trust_claude(home, top, worktree);
+        }
+        "antigravity" => {
+            trust_antigravity(home, top, worktree);
+        }
+        "kimi" if kimi_trusts(home, top) => return vec![("KIMI_CODE_TRUST_WORKSPACE", "1".into())],
+        _ => {}
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,5 +930,68 @@ a && b
         );
         strip_ours(&mut settings);
         assert!(settings.get("hooks").is_none());
+    }
+
+    #[test]
+    fn worktrees_inherit_trust_only_from_a_trusted_repo() {
+        let home = std::env::temp_dir().join(format!("solace-trust-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let top = home.join("repo");
+        let tree = top.join(".solace/worktrees/b1-1");
+        let key = top.to_string_lossy().replace('\\', "/");
+        let file = home.join(".claude.json");
+
+        let untrusted = json!({ "theme": "dark", "projects": { &key: { "allowedTools": [] } } });
+        fs::write(&file, untrusted.to_string()).unwrap();
+        trust_worktree("claude", &home, &top, &tree);
+        assert_eq!(
+            read_settings(&file).unwrap(),
+            *untrusted.as_object().unwrap()
+        );
+
+        let trusted = json!({
+            "theme": "dark",
+            "projects": { &key: { "hasTrustDialogAccepted": true, "allowedTools": [] } }
+        });
+        fs::write(&file, trusted.to_string()).unwrap();
+        fs::create_dir(home.join(".claude.json.lock")).unwrap();
+        trust_worktree("claude", &home, &top, &tree);
+        assert_eq!(read_settings(&file).unwrap(), *trusted.as_object().unwrap());
+        fs::remove_dir(home.join(".claude.json.lock")).unwrap();
+
+        trust_worktree("claude", &home, &top, &tree);
+        let after = read_settings(&file).unwrap();
+        let tree_key = tree.to_string_lossy().replace('\\', "/");
+        assert_eq!(after["projects"][&tree_key]["hasTrustDialogAccepted"], true);
+        assert_eq!(after["projects"][&key], trusted["projects"][&key]);
+        assert_eq!(after["theme"], "dark");
+        assert!(!home.join(".claude.json.lock").exists());
+
+        fs::create_dir_all(agy_settings(&home).parent().unwrap()).unwrap();
+        let parent = home.to_string_lossy().to_string();
+        fs::write(
+            agy_settings(&home),
+            json!({ "trustedWorkspaces": [parent] }).to_string(),
+        )
+        .unwrap();
+        trust_worktree("antigravity", &home, &top, &tree);
+        trust_worktree("antigravity", &home, &top, &tree);
+        let agy = read_settings(&agy_settings(&home)).unwrap();
+        let list = agy["trustedWorkspaces"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1], tree.to_string_lossy().as_ref());
+
+        assert!(trust_worktree("kimi", &home, &top, &tree).is_empty());
+        let dir = home.join(".kimi-code/workspace-trust");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.json"), json!({ "root": key }).to_string()).unwrap();
+        assert_eq!(
+            trust_worktree("kimi", &home, &top, &tree),
+            vec![("KIMI_CODE_TRUST_WORKSPACE", "1".to_string())]
+        );
+        assert!(trust_worktree("codex", &home, &top, &tree).is_empty());
+
+        fs::remove_dir_all(&home).unwrap();
     }
 }

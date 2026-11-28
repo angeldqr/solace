@@ -6,7 +6,7 @@ description: Delegate work to other AI coding agents running beside you in Solac
 # Solace: work with other agents
 
 You are running inside a Solace terminal (`SOLACE_ENV=1`). The `solace` command controls the
-workspace around you: it opens panes next to yours, starts other agents in them, sends them
+workspace around you: it opens other agents in background tabs (your screen never moves), sends them
 prompts and reads their screens. Every command prints JSON.
 
 ## Start an agent and give it a task
@@ -16,10 +16,11 @@ solace agent start reviewer --kind codex
 solace agent prompt reviewer "Review the diff in src/auth for bugs. Reply with a short list." --wait
 ```
 
-- `agent start <name> --kind <kind>` splits your pane and launches the agent there. Kinds:
+- `agent start <name> --kind <kind>` launches the agent in a new background tab. Kinds:
   `claude`, `codex`, `antigravity`, `qwen`, `kimi`, `opencode`, `copilot`, `cursor`, `amp`.
-  Add `--down` to split below instead of to the right, or `--prompt "..."` to send a first task
-  once the agent is ready.
+  Add `--prompt "..."` to send a first task once the agent is ready.
+- One-off delegation to any CLI: `solace agent start helper --kind opencode --prompt "..."`, then
+  `solace agent wait helper`.
 - `agent prompt <name> "<text>" --wait` sends the text and waits until the agent stops working,
   then returns its final `state` and the visible `screen`. The wait gives up after 110 s by
   default (under your shell tool's usual 2-minute limit) with `"timedOut": true` and exit code 2;
@@ -31,7 +32,7 @@ solace agent prompt reviewer "Review the diff in src/auth for bugs. Reply with a
 
 When the user hands you two or more tasks that don't depend on each other ("fix these 4 bugs",
 "do A, B and C"), don't do them one after another: start one worker agent per task with a single
-command. Each worker gets its own git worktree and branch plus its own pane, looks for skills that
+command. Each worker gets its own git worktree and branch plus its own background tab, looks for skills that
 help before it starts, and reports back when done. Use it for 2 to 8 tasks; do a single task
 yourself.
 
@@ -60,19 +61,24 @@ solace tasks start --file $env:TEMP\tasks.json
 ```
 
 - `--kind <kind>` sets the agent for tasks that name none (default: your own kind); `--kind auto`
-  picks the one with the most room left in its usage limits. Mix kinds per task, e.g. `codex` for
-  a second opinion. A kind that isn't installed is an error.
+  picks the one with the most room left in its usage limits. Choose `kind` per task: a different
+  CLI to review another's branch, `codex` for a second opinion. A kind that isn't installed is an
+  error.
+- After starting a batch, tell the user what is running and END YOUR TURN. When every task has
+  finished, Solace types a notice into your pane (`[Solace] Tasks <batch> finished ...`). Use
+  `tasks wait` or `tasks list` only if the user asks or you need details.
 - The folder must be a git repository with at least one commit; workers start from the last
   commit, so your uncommitted changes are not in their worktrees (you get a warning). In a
   folder that isn't a repository, `--shared` lets all workers edit it together; only do that if
   the user agrees.
 - The reply lists each task's `id`, `branch` and `worktree`, plus warnings.
   `solace pane read <id>` shows a worker's screen.
-- Then wait: `solace tasks wait` blocks until all are finished and returns each task's status,
+- `solace tasks wait` blocks until all are finished and returns each task's status,
   summary and branch. It gives up after 110 s with `"timedOut": true` and exit code 2; run it
   again until it finishes. `solace tasks list` shows the state without waiting (exit code 0).
-- Each worker runs in a new folder, so its agent may ask the user to trust that folder the first
-  time. The worker starts by itself once they answer. Tell the user which panes (task ids and
+- Each worker runs in a new folder. When the repository is already trusted in that CLI, Solace
+  carries the trust over to the worktree; otherwise the agent may ask the user to trust the folder
+  and the worker starts by itself once they answer. Tell the user which panes (task ids and
   titles) need that, so nothing looks stuck. A worker whose agent quits shows as `closed` with
   the error `agent exited`; it goes back to running if the user starts the agent again in that pane.
 - If a task's `agentState` is `blocked`, its agent is waiting for the user (a permission or a
@@ -126,7 +132,7 @@ solace agent handoff <your pane id or name> --to codex
 
 First write a handoff note to `.solace/handoff-$SOLACE_PANE_ID.md` in your folder (goal, what is
 done, what is left, files touched, decisions, how to check); then run the command. Solace starts the
-other CLI in a new pane beside you, in the same folder, and tells it to read the note and carry on.
+other CLI in a new tab, in the same folder, and tells it to read the note and carry on.
 The user can also do this from the agent list in Solace ("Continue in…"): then Solace asks you for
 the note; write only that file and stop. Without a note, Solace writes one from git.
 
@@ -146,7 +152,7 @@ solace agent list                 # every agent: pane, name, kind, state
 solace agent wait <name>          # wait until it is idle or blocked
 solace pane read <name|id>        # the screen as text (--lines N for the last N lines)
 solace pane send <name|id> "ls"   # type into a pane and press Enter (--no-enter to skip it)
-solace pane split [--down]        # an empty shell next to yours
+solace pane split [--down]        # an empty shell next to yours (the only command that splits)
 solace pane close <name|id>
 solace pane list
 ```
@@ -155,7 +161,7 @@ solace pane list
 
 | The user says | Do |
 | --- | --- |
-| "Tengo estas 4 tareas…", "do A, B and C" | One `solace tasks start` with a task each, then `tasks wait` |
+| "Tengo estas 4 tareas…", "do A, B and C" | One `solace tasks start` with a task each, tell the user, end your turn |
 | "Que Codex revise lo de Claude" | After the batch: a review batch with `base` = each branch and `kind` = the other CLI |
 | "Pídele una segunda opinión a Codex" | `agent start second --kind codex --prompt "..."`, then `agent wait second` |
 | "Sigue con Codex, se me acaba Claude" | `agent handoff $SOLACE_PANE_ID --to codex` |

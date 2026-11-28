@@ -132,8 +132,10 @@ fn opened_by(app: &AppHandle, caller: &Caller, reply: Value) -> Value {
 fn dispatch(app: &AppHandle, request: Request, caller: &Caller) -> Response {
     match request {
         Request::PaneList => Ok(with_state(app, pane_list)),
-        Request::PaneSplit { pane, direction } => split(app, pane, direction, None, None, &[])
-            .map(|pane| opened_by(app, caller, json!({ "pane": pane }))),
+        Request::PaneSplit { pane, direction } => {
+            open_pane(app, pane, Some(direction), None, None, &[])
+                .map(|pane| opened_by(app, caller, json!({ "pane": pane })))
+        }
         Request::PaneSend {
             target,
             text,
@@ -157,10 +159,8 @@ fn dispatch(app: &AppHandle, request: Request, caller: &Caller) -> Response {
             name,
             kind,
             from,
-            direction,
             prompt,
-        } => start_agent(app, name, &kind, from, direction, prompt)
-            .map(|reply| opened_by(app, caller, reply)),
+        } => start_agent(app, name, &kind, from, prompt).map(|reply| opened_by(app, caller, reply)),
         Request::AgentPrompt {
             target,
             text,
@@ -284,15 +284,16 @@ fn resolve(app: &AppHandle, target: &str) -> Result<PaneId> {
     })
 }
 
-/// Opens a pane beside `from` (default: the focused one) with a shell already running. Focus and
-/// the visible tab never move: the user may be typing elsewhere, and a stolen Enter could
-/// confirm something in the agent's pane. A `name` is reserved in the same step, so two
-/// concurrent starts can't both claim it.
+/// Opens a pane with a shell already running: beside `from` (default: the focused one) when a
+/// `split` direction is given, else in a new background tab of its space. Focus and the visible
+/// tab never move: the user may be typing elsewhere, and a stolen Enter could confirm something
+/// in the agent's pane. A `name` is reserved in the same step, so two concurrent starts can't
+/// both claim it.
 /// `cwd` and `env` start the shell elsewhere and with more variables (see `spawn_shell`).
-pub(crate) fn split(
+pub(crate) fn open_pane(
     app: &AppHandle,
     from: Option<PaneId>,
-    direction: Direction,
+    split: Option<Direction>,
     name: Option<&str>,
     cwd: Option<&Path>,
     env: &[(&str, String)],
@@ -308,11 +309,17 @@ pub(crate) fn split(
                 return Err(format!("an agent named {name:?} already exists"));
             }
         }
-        let from = from.or_else(|| focused_pane(s)).ok_or("no pane to split")?;
-        let pane = s
-            .session
-            .split_pane_unfocused(from, direction)
-            .ok_or("unknown pane")?;
+        let from = from
+            .or_else(|| focused_pane(s))
+            .ok_or("no pane to open from")?;
+        let pane = match split {
+            Some(direction) => s.session.split_pane_unfocused(from, direction),
+            None => {
+                let space = s.session.space_of(from);
+                space.and_then(|space| s.session.new_tab_unfocused(space))
+            }
+        }
+        .ok_or("unknown pane")?;
         let (cols, rows) = INITIAL_SIZE;
         spawn_shell(app, s, pane, cols, rows, None, cwd, env)?;
         if let Some(name) = name {
@@ -374,6 +381,26 @@ fn type_text(app: &AppHandle, pane: PaneId, text: &str, enter: bool, paste: bool
     Ok(())
 }
 
+/// How long an agent may stay idle after a submitted message before Enter is sent once more:
+/// some TUIs swallow the first Enter right after a paste.
+const SUBMIT_RETRY_AFTER: Duration = Duration::from_secs(3);
+
+/// Types `text` as a paste plus Enter. If the agent is still idle a moment later the Enter was
+/// lost, so it is sent once more (never when the agent asks something: that would answer it).
+pub(crate) fn submit(app: &AppHandle, pane: PaneId, text: &str) -> Result<()> {
+    type_text(app, pane, text, true, true)?;
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(SUBMIT_RETRY_AFTER);
+        if with_state(&app, |s| agent_in(s, pane)).is_some_and(|(_, st)| st == AgentState::Idle) {
+            with_state(&app, |s| {
+                s.ptys.get(&pane).map(|pty| pty.write(b"\r".to_vec()))
+            });
+        }
+    });
+    Ok(())
+}
+
 /// Text with control characters removed, keeping line breaks and tabs.
 fn printable(text: &str) -> String {
     text.chars()
@@ -408,7 +435,6 @@ fn start_agent(
     name: String,
     kind: &str,
     from: Option<PaneId>,
-    direction: Direction,
     prompt: Option<String>,
 ) -> Result {
     let def = catalog()
@@ -417,7 +443,7 @@ fn start_agent(
         .ok_or_else(|| format!("unknown agent kind {kind:?}"))?;
     def.command()
         .ok_or("this agent has no command to start it")?;
-    let pane = split(app, from, direction, Some(&name), None, &[])?;
+    let pane = open_pane(app, from, None, Some(&name), None, &[])?;
     let mut reply = json!({ "pane": pane, "name": name, "kind": def.id });
     let Some(text) = prompt else {
         start_command(app, pane, def, &|_| true)?;
@@ -537,7 +563,7 @@ pub(crate) fn launch(
         if !with_state(app, |s| s.session.pane_root(pane).is_some() && live(s)) {
             return Ok(Launched::Gone);
         }
-        type_text(app, pane, prompt, true, true)?;
+        submit(app, pane, prompt)?;
         Launched::Sent
     } else {
         Launched::TimedOut
@@ -557,7 +583,7 @@ fn send_prompt(app: &AppHandle, target: &str, text: &str, wait: bool, timeout: D
         }
         Some(_) => {}
     }
-    type_text(app, pane, text, true, true)?;
+    submit(app, pane, text)?;
     if !wait {
         return Ok(json!({ "pane": pane, "sent": true }));
     }
@@ -598,7 +624,7 @@ pub(crate) fn handoff(app: &AppHandle, pane: PaneId, to: &str) -> Result {
         let ask = format!(
             "Another agent will continue your work. Write a handoff note to {shown}: the goal, what is done, what is left, the files you touched, decisions and pitfalls, and how to check the result. Write only that file, then stop."
         );
-        type_text(app, pane, &ask, true, true)?;
+        submit(app, pane, &ask)?;
         written = wait_until(NOTE_WITHIN, || {
             note.is_file()
                 && with_state(app, |s| agent_in(s, pane))
@@ -609,7 +635,7 @@ pub(crate) fn handoff(app: &AppHandle, pane: PaneId, to: &str) -> Result {
         std::fs::write(&note, fallback_note(&root, from.map(|(id, _)| id)))
             .map_err(|e| e.to_string())?;
     }
-    let next = split(app, Some(pane), Direction::Row, None, Some(&root), &[])?;
+    let next = open_pane(app, Some(pane), None, None, Some(&root), &[])?;
     let prompt = format!(
         "You are taking over work another agent started in this folder. Read {shown} first, then check git status and git diff, and continue with what is left. Ask me before anything risky or irreversible."
     );

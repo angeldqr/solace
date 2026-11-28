@@ -16,6 +16,11 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut file = File::create(&tmp)?;
     file.write_all(&serde_json::to_vec_pretty(value)?)?;
     file.sync_all()?;
+    // Keeps a private file (~/.claude.json is 0600) private.
+    #[cfg(unix)]
+    if let Ok(existing) = fs::metadata(path) {
+        file.set_permissions(existing.permissions())?;
+    }
     drop(file);
     fs::rename(&tmp, path)
 }
@@ -63,6 +68,23 @@ mod tests {
         assert!(file.with_extension("bak").exists());
         assert!(!file.exists());
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_the_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("solace-persist-mode-{}", std::process::id()));
+        let file = dir.join("private.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        save(&file, &vec![1u32]).unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

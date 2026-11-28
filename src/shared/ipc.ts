@@ -65,7 +65,8 @@ export const api = {
   spaceActivate: (space: SpaceId) => invoke("space_activate", { space }),
   tabNew: (space: SpaceId) => invoke("tab_new", { space }),
   tabNewAgent: (space: SpaceId, kind: string) => invoke("tab_new_agent", { space, kind }),
-  agentHandoff: (pane: PaneId, to: string) => invoke("agent_handoff", { pane, to }),
+  agentHandoff: (pane: PaneId, to: string) =>
+    invoke<{ pane: PaneId }>("agent_handoff", { pane, to }),
   /** Agents found on PATH, as [id, name]. */
   agentsInstalled: () => invoke<[string, string][]>("agents_installed"),
   tabActivate: (tab: TabId) => invoke("tab_activate", { tab }),

@@ -4,13 +4,13 @@ Every Solace terminal has a `solace` command. Mostly **your agents** use it (tha
 
 ## Agents
 
-| Command                                                 | What it does                                                                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `solace agent start reviewer --kind codex`              | Splits your pane and opens Codex in it, named "reviewer". `--down` puts it below; `--prompt "..."` gives it a first task. |
-| `solace agent prompt reviewer "Review src/auth" --wait` | Sends a message and waits until it's done; returns its screen.                                                            |
-| `solace agent wait reviewer`                            | Waits until it is idle or needs you.                                                                                      |
-| `solace agent list`                                     | Every agent: pane, name, kind, state.                                                                                     |
-| `solace agent handoff <pane> --to codex`                | Hands the work to another CLI (see _Handoff_).                                                                            |
+| Command                                                 | What it does                                                                                   |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `solace agent start reviewer --kind codex`              | Opens Codex in a new background tab, named "reviewer". `--prompt "..."` gives it a first task. |
+| `solace agent prompt reviewer "Review src/auth" --wait` | Sends a message and waits until it's done; returns its screen.                                 |
+| `solace agent wait reviewer`                            | Waits until it is idle or needs you.                                                           |
+| `solace agent list`                                     | Every agent: pane, name, kind, state.                                                          |
+| `solace agent handoff <pane> --to codex`                | Hands the work to another CLI (see _Handoff_).                                                 |
 
 Kinds: `claude`, `codex`, `antigravity`, `kimi`, `opencode`, `qwen`, `copilot`, `cursor`, `amp`.
 

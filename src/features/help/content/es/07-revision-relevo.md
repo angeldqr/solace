@@ -17,7 +17,7 @@ Cada revisor parte de la rama a revisar, corrige lo que encuentre con commits pr
 1. Pasa el ratón sobre el agente en la barra izquierda y pulsa **⇄** (se resalta solo cuando está cerca del límite).
 2. Elige con qué CLI seguir.
 3. Solace le pide al agente actual una **nota de relevo** en `.solace/handoff-<panel>.md` con el objetivo, lo hecho, lo que falta y cómo comprobarlo. Si ya no responde, Solace la escribe a partir de git.
-4. El nuevo CLI se abre al lado, en la misma carpeta, lee la nota y continúa.
+4. El nuevo CLI se abre en una pestaña nueva, en la misma carpeta, lee la nota y continúa.
 
 También puedes decírselo al agente: _"Sigue con Codex, se me acaba Claude"_.
 

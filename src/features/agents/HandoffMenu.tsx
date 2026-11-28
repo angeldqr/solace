@@ -3,6 +3,7 @@ import { ArrowRightLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import { t } from "../../shared/i18n";
 import { api, type PaneId } from "../../shared/ipc";
+import { current } from "../../shared/session";
 import { AgentIcon } from "../../shared/ui/AgentIcon";
 
 const ITEM =
@@ -41,7 +42,13 @@ export function HandoffMenu(props: { pane: PaneId; agent: string; urgent: boolea
                 className={ITEM}
                 onClick={() => {
                   setError(null);
-                  api.agentHandoff(props.pane, id).catch((e) => setError(String(e)));
+                  api
+                    .agentHandoff(props.pane, id)
+                    .then((r) => {
+                      // The note can take minutes; the user may be elsewhere by then.
+                      if (current().pane === props.pane) api.paneFocus(r.pane);
+                    })
+                    .catch((e) => setError(String(e)));
                 }}
               >
                 <AgentIcon agent={id} className="size-4" />

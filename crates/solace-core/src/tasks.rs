@@ -1,11 +1,9 @@
 //! Parallel tasks: the pure rules for fanning a list of tasks out to worker agents, one git
 //! worktree and one pane each.
 
-use std::collections::VecDeque;
-
 use serde::{Deserialize, Serialize};
 
-use crate::terminals::Direction;
+use crate::agents::AgentState;
 
 /// Most workers one batch may start; more would make panes too small to read.
 pub const MAX_TASKS: usize = 8;
@@ -120,31 +118,6 @@ pub fn batch_id(unix_secs: u64) -> String {
 
 pub fn branch(batch: &str, n: usize, title: &str) -> String {
     format!("solace/{batch}-{n}-{}", slug(title))
-}
-
-/// Where each worker's pane goes: (index of the pane to split, direction). Index 0 is the lead,
-/// worker k is index k. The first worker takes the right half; the next ones split the oldest
-/// worker pane first, alternating down and right, so four workers make a 2x2 grid.
-pub fn grid_plan(n: usize) -> Vec<(usize, Direction)> {
-    let mut plan = Vec::new();
-    // Worker panes that can still be split, oldest first, with how many times each was.
-    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
-    for worker in 1..=n {
-        if let Some((pane, depth)) = queue.pop_front() {
-            let direction = if depth % 2 == 0 {
-                Direction::Column
-            } else {
-                Direction::Row
-            };
-            plan.push((pane, direction));
-            queue.push_back((pane, depth + 1));
-            queue.push_back((worker, depth + 1));
-        } else {
-            plan.push((0, Direction::Row));
-            queue.push_back((worker, 0));
-        }
-    }
-    plan
 }
 
 /// Where a worker's git worktree is: its branch, its folder and the repository's top folder
@@ -279,6 +252,32 @@ pub fn merge_order(ids: &[String], overlaps: &[(String, String, Vec<String>)]) -
     order
 }
 
+/// What to do about telling the lead that its batch finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    Now,
+    /// The lead is busy or the user is typing to it; ask again later.
+    Later,
+    /// There is nobody to tell.
+    Skip,
+}
+
+/// `lead` is the state of the agent in the lead's pane, `None` when there is none.
+pub fn wake(lead: Option<AgentState>, drafting: bool) -> Wake {
+    match lead {
+        None => Wake::Skip,
+        Some(AgentState::Idle) if !drafting => Wake::Now,
+        Some(_) => Wake::Later,
+    }
+}
+
+/// The line typed into the lead's pane when every task has finished.
+pub fn wake_line(batch: &str, done: usize, total: usize) -> String {
+    format!(
+        "[Solace] Tasks {batch} finished: {done}/{total} done. Run solace tasks wait {batch} for summaries, branches and merge order."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,42 +336,6 @@ mod tests {
             assert!(id.parse::<u32>().is_err());
         }
         assert_eq!(batch_id(36), "b10");
-    }
-
-    #[test]
-    fn four_workers_make_a_two_by_two_grid() {
-        assert_eq!(
-            grid_plan(4),
-            vec![
-                (0, Direction::Row),
-                (1, Direction::Column),
-                (1, Direction::Row),
-                (2, Direction::Row),
-            ]
-        );
-        for n in 1..=MAX_TASKS {
-            let plan = grid_plan(n);
-            assert_eq!(plan.len(), n);
-            for (worker, (at, _)) in plan.iter().enumerate() {
-                assert!(
-                    *at <= worker,
-                    "worker {} splits a pane that doesn't exist yet",
-                    worker + 1
-                );
-            }
-            // A pane that is split again turns the other way, so the grid stays square-ish.
-            for pane in 0..=n {
-                let turns: Vec<_> = plan
-                    .iter()
-                    .filter(|(at, _)| *at == pane)
-                    .map(|p| p.1)
-                    .collect();
-                assert!(
-                    turns.windows(2).all(|w| w[0] != w[1]),
-                    "pane {pane}: {turns:?}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -493,5 +456,18 @@ mod tests {
         assert_eq!(found, vec![("t1".into(), "t2".into(), vec!["b.rs".into()])]);
         let ids: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
         assert_eq!(merge_order(&ids, &found), vec!["t3", "t1", "t2"]);
+    }
+
+    #[test]
+    fn the_lead_is_woken_only_when_idle_and_not_mid_message() {
+        assert_eq!(wake(Some(AgentState::Idle), false), Wake::Now);
+        assert_eq!(wake(Some(AgentState::Idle), true), Wake::Later);
+        assert_eq!(wake(Some(AgentState::Working), false), Wake::Later);
+        assert_eq!(wake(Some(AgentState::Blocked), false), Wake::Later);
+        assert_eq!(wake(None, false), Wake::Skip);
+        assert_eq!(
+            wake_line("b7", 2, 3),
+            "[Solace] Tasks b7 finished: 2/3 done. Run solace tasks wait b7 for summaries, branches and merge order."
+        );
     }
 }
