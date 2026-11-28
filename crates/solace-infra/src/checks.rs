@@ -104,8 +104,10 @@ fn shell(command: &str) -> Command {
 
 #[cfg(not(windows))]
 fn shell(command: &str) -> Command {
+    use std::os::unix::process::CommandExt;
     let mut cmd = Command::new("sh");
-    cmd.args(["-c", command]);
+    // Its own process group, so a timeout can stop what sh started too.
+    cmd.args(["-c", command]).process_group(0);
     cmd
 }
 
@@ -117,6 +119,11 @@ fn kill_tree(child: &mut std::process::Child) {
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .creation_flags(0x0800_0000)
             .output();
+    }
+    #[cfg(unix)]
+    // SAFETY: kill(2) on the group this child leads; no memory is touched.
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -138,8 +145,13 @@ mod tests {
         } else {
             "sleep 30"
         };
+        let started = Instant::now();
         let stopped = run(&dir, slow, &[], Duration::from_secs(1));
         assert!(!stopped.ok && stopped.output.contains("stopped after"));
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "the whole tree is stopped"
+        );
     }
 
     #[test]

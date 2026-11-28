@@ -704,7 +704,8 @@ mod tests {
         assert_eq!(parsed["ui"]["color"].as_bool(), Some(true));
         let agy = read_settings(&agy_settings(&home)).unwrap();
         let line = agy["statusLine"]["command"].as_str().unwrap();
-        assert!(line.contains("--agent antigravity") && line.ends_with("my-line"));
+        // cmd.exe pipes into it; sh wraps it in a group that ends with "}".
+        assert!(line.contains("--agent antigravity") && line.contains("my-line"));
         assert!(home.join(".agents/skills/solace/SKILL.md").exists());
 
         // The shared skill stays while any agent that reads it is still integrated.
