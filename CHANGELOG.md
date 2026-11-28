@@ -2,6 +2,24 @@
 
 Todas las versiones publicadas de Solace. Las notas completas de cada una están en [GitHub Releases](https://github.com/angeldqr/solace/releases).
 
+## 1.2.0 — 2026-11-28
+
+**Novedades**
+
+- **Los agentes se abren en pestañas:** cuando un agente abre otro (`solace agent start`, Solace Tasks o «Continuar en…»), aparece en una pestaña nueva arriba, en segundo plano. Ya no divide tu terminal ni te quita el foco.
+- **Repartir tareas es más rápido:** los worktrees heredan la confianza que ya diste al repositorio en Claude Code, Antigravity y Kimi Code, así los workers empiezan sin quedarse en el diálogo de «¿confías en esta carpeta?». Cuando el lote termina, Solace escribe un aviso en el panel del agente que lo lanzó: puede terminar su turno en lugar de quedarse esperando.
+- **Uso de todos tus CLIs:** el medidor de arriba muestra los límites de Claude Code, Codex, Antigravity (cuota por modelo), Kimi Code y OpenCode Go. Sigue al agente que tienes delante, y en el popover eliges el proveedor con sus iconos. Para Kimi Code y OpenCode Go, Solace consulta el servidor de ese proveedor cada 5 minutos, solo mientras el agente corre en Solace con su integración activada, con la sesión que el CLI ya guardó.
+- **README nuevo** con capturas reales de la app.
+
+**Correcciones**
+
+- «Limpiar» un lote ya no falla con _"The process cannot access the file… (os error 32)"_: cierra el árbol de procesos de cada tarea antes de borrar su worktree, también el de las tareas cuyo agente ya salió. Si algo externo sigue usando los archivos, te lo dice con claridad.
+- Si un CLI se traga el Enter justo después de pegar un encargo, Solace lo reenvía una vez (nunca si estás escribiendo en ese panel).
+
+**Conocido**
+
+- Antigravity CLI a veces no recibe el primer encargo cuando lo abre otro agente o una tarea. Si su caja de texto queda vacía, reenvíalo con `solace agent prompt <nombre> "…"` o escríbelo en su pestaña.
+
 ## 1.1.0 — 2026-11-28
 
 **Novedades**
