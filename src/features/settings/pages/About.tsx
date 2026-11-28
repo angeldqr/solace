@@ -3,7 +3,9 @@ import { useEffect, useState } from "react";
 import { t } from "../../../shared/i18n";
 import { api } from "../../../shared/ipc";
 import { Button } from "../../../shared/ui/Button";
+import { openHelp } from "../../help/help";
 import { checkNow, restartToUpdate, useUpdate } from "../../updates/updates";
+import { useSettingsDialog } from "../dialog";
 import { Card, Row, Section } from "../layout";
 
 type Check = "idle" | "checking" | "upToDate" | "ready" | "failed";
@@ -43,6 +45,17 @@ export function About() {
               </Button>
             </>
           )}
+        </Row>
+        <Row title={t("tutorial")} description={t("tutorialHint")}>
+          <Button
+            size="sm"
+            onClick={() => {
+              useSettingsDialog.setState({ open: false });
+              openHelp();
+            }}
+          >
+            {t("openTutorial")}
+          </Button>
         </Row>
         <Row title={t("license")}>
           <span className="text-fg-muted text-xs">Apache-2.0</span>

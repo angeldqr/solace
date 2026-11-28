@@ -8,9 +8,15 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import { ErrorBoundary } from "./app/ErrorBoundary";
 import { startFileEvents } from "./features/files/panel";
+import { openHelp } from "./features/help/help";
 import { startSounds } from "./features/notify/sound";
 import { startPresence } from "./features/presence/presence";
-import { applyAppearance, useSettings, useSystemDark } from "./features/settings/settings";
+import {
+  applyAppearance,
+  updateSettings,
+  useSettings,
+  useSystemDark,
+} from "./features/settings/settings";
 import { startTasks } from "./features/tasks/tasks";
 import { startUpdates } from "./features/updates/updates";
 import { startAgents } from "./shared/agents";
@@ -42,6 +48,11 @@ void startTasks();
 startUpdates();
 startPresence();
 startSounds();
+// First launch: the help opens at "Getting started" once.
+if (!useSettings.getState().helpSeen) {
+  updateSettings({ helpSeen: true });
+  openHelp();
+}
 void startFileEvents(() => current().space?.id);
 
 const root = document.getElementById("root");

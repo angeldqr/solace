@@ -48,6 +48,8 @@ export interface Settings {
   soundFinished: boolean;
   /** 0–100. */
   soundVolume: number;
+  /** The welcome (help at "Getting started") was shown once. */
+  helpSeen: boolean;
 }
 
 export const MAX_CSS = 100000;
@@ -84,6 +86,7 @@ export const DEFAULTS: Settings = {
   soundNeedsYou: true,
   soundFinished: false,
   soundVolume: 60,
+  helpSeen: false,
 };
 
 /** Stored settings, field by field: a bad value falls back to its default instead of breaking
@@ -166,6 +169,7 @@ export function parseSettings(value: unknown, legacy: Legacy = {}): Settings {
     soundNeedsYou: bool(raw.soundNeedsYou, DEFAULTS.soundNeedsYou),
     soundFinished: bool(raw.soundFinished, DEFAULTS.soundFinished),
     soundVolume: num(raw.soundVolume, 0, 100, DEFAULTS.soundVolume),
+    helpSeen: bool(raw.helpSeen, DEFAULTS.helpSeen),
   };
 }
 

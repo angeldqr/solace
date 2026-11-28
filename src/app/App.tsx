@@ -10,6 +10,7 @@ import {
   togglePalette,
 } from "../features/commands/commands";
 import { togglePanel, usePanel } from "../features/files/panel";
+import { useHelp } from "../features/help/help";
 import { useSettingsDialog } from "../features/settings/dialog";
 import { setPreviewCss, updateSettings } from "../features/settings/settings";
 import { Sidebar } from "../features/spaces/Sidebar";
@@ -31,6 +32,25 @@ import { WindowControls } from "./WindowControls";
 const RightPanel = lazy(() =>
   import("../features/files/RightPanel").then((m) => ({ default: m.RightPanel })),
 );
+
+const HelpDialog = lazy(() =>
+  import("../features/help/HelpDialog").then((m) => ({ default: m.HelpDialog })),
+);
+
+/** The help chunk (with its Markdown) loads the first time help is opened. */
+function Help() {
+  const requested = useHelp((s) => s.open);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    if (requested) setLoaded(true);
+  }, [requested]);
+  if (!loaded) return null;
+  return (
+    <Suspense fallback={null}>
+      <HelpDialog />
+    </Suspense>
+  );
+}
 
 const SettingsDialog = lazy(() =>
   import("../features/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })),
@@ -123,6 +143,7 @@ export function App() {
       <StatusBar />
       <CommandPalette />
       <Settings />
+      <Help />
     </div>
   );
 }

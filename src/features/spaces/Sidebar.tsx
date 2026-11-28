@@ -1,4 +1,4 @@
-import { Command, GitBranch, Plus, Settings, X } from "lucide-react";
+import { CircleHelp, Command, GitBranch, Plus, Settings, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useAgents } from "../../shared/agents";
 import { t } from "../../shared/i18n";
@@ -10,6 +10,7 @@ import { ResizeHandle } from "../../shared/ui/ResizeHandle";
 import { Tooltip } from "../../shared/ui/Tooltip";
 import { AgentsList } from "../agents/AgentsList";
 import { openFolder, PALETTE_KEYS, togglePalette } from "../commands/commands";
+import { openHelp } from "../help/help";
 import { openSettings } from "../settings/dialog";
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -80,6 +81,9 @@ export function Sidebar() {
             {t("settings")}
           </button>
         </Tooltip>
+        <IconButton label={t("help")} shortcut="F1" onClick={() => openHelp()}>
+          <CircleHelp aria-hidden />
+        </IconButton>
         <IconButton label={t("commands")} shortcut={PALETTE_KEYS} onClick={togglePalette}>
           <Command aria-hidden />
         </IconButton>

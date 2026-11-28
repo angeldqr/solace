@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Columns2,
@@ -23,6 +24,7 @@ import { api, type Direction, type PaneId } from "../../shared/ipc";
 import { matches } from "../../shared/keys";
 import { current, splitAround } from "../../shared/session";
 import { togglePanel } from "../files/panel";
+import { openHelp } from "../help/help";
 import { openSettings } from "../settings/dialog";
 import { focusTerminal } from "../terminals/registry";
 
@@ -170,6 +172,14 @@ export const commands: Command[] = [
     icon: GitCompare,
     keys: "Ctrl+Shift+G",
     run: () => togglePanel("changes"),
+  },
+  {
+    id: "help",
+    title: "help",
+    group: "groupApp",
+    icon: BookOpen,
+    keys: "F1",
+    run: () => openHelp(),
   },
   {
     id: "settings",
