@@ -65,6 +65,9 @@ pub enum Request {
     },
     #[serde(rename = "agent.wait")]
     AgentWait { target: String, timeout_secs: u64 },
+    /// Hands an agent's work to another CLI in a new pane beside it, through a note it writes.
+    #[serde(rename = "agent.handoff")]
+    AgentHandoff { target: String, to: String },
     #[serde(rename = "agent.list")]
     AgentList,
     /// From an agent's own hooks: its exact state (`None` to go back to reading the screen).

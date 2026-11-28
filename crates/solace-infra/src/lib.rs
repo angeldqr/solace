@@ -1,5 +1,6 @@
 //! Solace adapters: everything that touches the OS.
 
+pub mod checks;
 pub mod files;
 pub mod git;
 pub mod integrations;

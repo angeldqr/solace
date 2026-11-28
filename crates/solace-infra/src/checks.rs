@@ -1,0 +1,150 @@
+//! Runs a project's checks (tests, lint, typecheck) in a task's worktree before it counts as done.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How much of a failing check's output is kept: its end, where the errors are.
+const TAIL: usize = 4000;
+
+pub struct Outcome {
+    pub ok: bool,
+    /// The end of stdout and stderr together.
+    pub output: String,
+}
+
+/// Runs `command` through the platform shell in `dir`, killing it (and its children) after
+/// `timeout`. `env` adds variables, such as a shared CARGO_TARGET_DIR.
+pub fn run(dir: &Path, command: &str, env: &[(&str, String)], timeout: Duration) -> Outcome {
+    let mut cmd = shell(command);
+    cmd.current_dir(dir)
+        .envs(env.iter().map(|(k, v)| (*k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return Outcome {
+                ok: false,
+                output: format!("could not run {command}: {err}"),
+            };
+        }
+    };
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|mut stream| {
+        let buf = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buf.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        })
+    })
+    .collect();
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(200)),
+            _ => {
+                kill_tree(&mut child);
+                break None;
+            }
+        }
+    };
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let text = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    let mut output = tail(&text);
+    if status.is_none() {
+        output.push_str(&format!("\n(stopped after {} s)", timeout.as_secs()));
+    }
+    Outcome {
+        ok: status.is_some_and(|s| s.success()),
+        output,
+    }
+}
+
+fn tail(text: &str) -> String {
+    let start = text.len().saturating_sub(TAIL);
+    let start = (start..=text.len())
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    text[start..].trim().to_string()
+}
+
+#[cfg(windows)]
+fn shell(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd.exe");
+    // As typed: Rust's own quoting would escape quotes inside the command, which cmd can't read.
+    cmd.arg("/C").raw_arg(command).creation_flags(0x0800_0000);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn shell(command: &str) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", command]);
+    cmd
+}
+
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_success_failure_and_timeouts() {
+        let dir = std::env::temp_dir();
+        let ok = run(&dir, "echo hello", &[], Duration::from_secs(20));
+        assert!(ok.ok && ok.output.contains("hello"), "{}", ok.output);
+        let bad = run(&dir, "echo boom && exit 3", &[], Duration::from_secs(20));
+        assert!(!bad.ok && bad.output.contains("boom"));
+        let slow = if cfg!(windows) {
+            "ping -n 30 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
+        let stopped = run(&dir, slow, &[], Duration::from_secs(1));
+        assert!(!stopped.ok && stopped.output.contains("stopped after"));
+    }
+
+    #[test]
+    fn tail_keeps_the_end_on_a_char_boundary() {
+        let long = "é".repeat(TAIL);
+        assert!(tail(&long).len() <= TAIL);
+    }
+}

@@ -109,6 +109,14 @@ enum AgentCommand {
         #[arg(long, default_value_t = 110)]
         timeout: u64,
     },
+    /// Continue an agent's work with another CLI (e.g. when it nears its usage or context limit):
+    /// it writes a handoff note, and the new agent starts beside it from that note.
+    Handoff {
+        target: String,
+        /// The CLI to continue with: claude, codex, antigravity, kimi, opencode, ...
+        #[arg(long)]
+        to: String,
+    },
     /// Wait until an agent is idle or needs the user.
     Wait {
         target: String,
@@ -260,6 +268,9 @@ fn request(command: Command) -> Result<Request, String> {
             wait,
             timeout_secs: timeout,
         },
+        Command::Agent(AgentCommand::Handoff { target, to }) => {
+            Request::AgentHandoff { target, to }
+        }
         Command::Agent(AgentCommand::Wait { target, timeout }) => Request::AgentWait {
             target,
             timeout_secs: timeout,

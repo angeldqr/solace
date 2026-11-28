@@ -184,6 +184,11 @@ fn dispatch(app: &AppHandle, request: Request, caller: &Caller) -> Response {
             let pane = resolve(app, &target)?;
             settle(app, pane, Duration::from_secs(timeout_secs).min(MAX_WAIT))
         }
+        Request::AgentHandoff { target, to } => {
+            let pane = resolve(app, &target)?;
+            check_typing(app, pane, caller)?;
+            handoff(app, pane, &to)
+        }
         Request::AgentList => Ok(json!(with_state(app, |s| crate::agents::views(s)))),
         Request::AgentReport {
             pane,
@@ -483,6 +488,8 @@ pub(crate) fn launch(
 ) -> Result<Launched> {
     start_command(app, pane, def, live)?;
     let (mut detected, mut drew, mut blocked, mut gone) = (false, false, false, false);
+    let mut detected_at: Option<Instant> = None;
+    let mut idle_since: Option<Instant> = None;
     let ready = wait_until(within, || {
         gone = with_state(app, |s| s.session.pane_root(pane).is_none() || !live(s));
         if gone {
@@ -501,6 +508,16 @@ pub(crate) fn launch(
         let busy = !quiet(app, pane);
         drew |= detected && busy;
         detected = true;
+        // An agent that finished drawing before it was recognized never draws "after": a few
+        // quiet seconds since then mean the same. One whose screen never goes quiet (OpenCode
+        // keeps redrawing) is taken at its word once it has read as idle for a while.
+        let settled =
+            detected_at.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3);
+        if state != AgentState::Idle {
+            idle_since = None;
+        }
+        let idle_long =
+            idle_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(8);
         let idle_on_screen = with_state(app, |s| {
             s.ptys
                 .get(&pane)
@@ -509,7 +526,7 @@ pub(crate) fn launch(
                     def.detect(&screen.title, &screen.rows) == Some(AgentState::Idle)
                 })
         });
-        state == AgentState::Idle && !busy && (idle_on_screen || drew)
+        state == AgentState::Idle && (idle_long || (!busy && (idle_on_screen || drew || settled)))
     });
     Ok(if gone {
         Launched::Gone
@@ -549,6 +566,96 @@ fn send_prompt(app: &AppHandle, target: &str, text: &str, wait: bool, timeout: D
         with_state(app, |s| agent_in(s, pane)).is_some_and(|(_, state)| state != AgentState::Idle)
     });
     settle(app, pane, timeout)
+}
+
+/// How long the outgoing agent gets to write its handoff note.
+const NOTE_WITHIN: Duration = Duration::from_secs(180);
+
+/// Continues `pane`'s work with the CLI `to`: the agent there writes a note on where it stands
+/// (or, if it can't, Solace writes one from git), then `to` starts in a new pane beside it, in
+/// the same folder, and is told to read the note and carry on.
+pub(crate) fn handoff(app: &AppHandle, pane: PaneId, to: &str) -> Result {
+    let def = catalog()
+        .iter()
+        .find(|a| a.id == to && a.command().is_some())
+        .ok_or_else(|| format!("unknown agent kind {to:?}"))?;
+    let (root, from) = with_state(app, |s| {
+        let root = crate::tasks::worktree_of(s, pane)
+            .or_else(|| s.session.pane_root(pane).map(Path::to_path_buf));
+        (root, agent_in(s, pane))
+    });
+    let root = root.ok_or("unknown pane")?;
+    let dir = solace_infra::git::solace_dir(&root)?;
+    let note = dir.join(format!("handoff-{}.md", pane.0));
+    let shown = note.display().to_string().replace('\\', "/");
+    // An agent handing itself over writes the note first, then runs the command.
+    let fresh = std::fs::metadata(&note)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(600)));
+    let mut written = fresh;
+    if !fresh && let Some((_, AgentState::Idle)) = from {
+        let _ = std::fs::remove_file(&note);
+        let ask = format!(
+            "Another agent will continue your work. Write a handoff note to {shown}: the goal, what is done, what is left, the files you touched, decisions and pitfalls, and how to check the result. Write only that file, then stop."
+        );
+        type_text(app, pane, &ask, true, true)?;
+        written = wait_until(NOTE_WITHIN, || {
+            note.is_file()
+                && with_state(app, |s| agent_in(s, pane))
+                    .is_none_or(|(_, state)| state != AgentState::Working)
+        });
+    }
+    if !written {
+        std::fs::write(&note, fallback_note(&root, from.map(|(id, _)| id)))
+            .map_err(|e| e.to_string())?;
+    }
+    let next = split(app, Some(pane), Direction::Row, None, Some(&root), &[])?;
+    let prompt = format!(
+        "You are taking over work another agent started in this folder. Read {shown} first, then check git status and git diff, and continue with what is left. Ask me before anything risky or irreversible."
+    );
+    let app2 = app.clone();
+    // The new agent may sit on a folder-trust dialog; the prompt goes once the user answers it.
+    thread::spawn(move || {
+        let _ = launch(
+            &app2,
+            next,
+            def,
+            &prompt,
+            AGENT_READY_WITHIN * 10,
+            true,
+            &|_| true,
+        );
+    });
+    Ok(
+        json!({ "pane": next, "kind": def.id, "note": shown, "noteBy": if written { "agent" } else { "solace" } }),
+    )
+}
+
+/// What Solace can say on its own when the agent couldn't write the note: the changes in git.
+fn fallback_note(root: &Path, agent: Option<&str>) -> String {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    };
+    format!(
+        "# Handoff\n\nThe previous agent ({}) could not write this note, so Solace wrote it from git.\nAsk the user what the goal was if it isn't clear from the changes.\n\n## git status\n\n```\n{}\n```\n\n## Changed lines\n\n```\n{}\n```\n\n## Recent commits\n\n```\n{}\n```\n",
+        agent.unwrap_or("unknown"),
+        git(&["status", "--short"]),
+        git(&["diff", "--stat", "HEAD"]),
+        git(&["log", "--oneline", "-10"]),
+    )
+}
+
+/// The "Continue in…" button: same as `solace agent handoff`, from the UI.
+#[tauri::command(async)]
+pub fn agent_handoff(app: AppHandle, pane: PaneId, to: String) -> Result {
+    handoff(&app, pane, &to)
 }
 
 /// Waits until the agent is idle or needs the user, then reports its state and screen.

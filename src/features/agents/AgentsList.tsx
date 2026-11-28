@@ -11,6 +11,7 @@ import { TaskBoard } from "../tasks/TaskBoard";
 import { useTasks } from "../tasks/tasks";
 import { Ring } from "../usage/UsageButton";
 import { compact, useUsage } from "../usage/usage";
+import { HandoffMenu } from "./HandoffMenu";
 
 /** Most urgent first: what needs the user, then what just finished. */
 const GROUPS: { status: AgentStatus; title: MessageKey }[] = [
@@ -71,36 +72,46 @@ function AgentRow(props: {
   elapsed: string;
 }) {
   const ctx = useUsage((s) => s.view?.sessions.find((x) => x.pane === props.agent.pane));
+  const fiveHour = useUsage((s) => s.view?.claude?.limits.find((l) => l.windowMinutes === 300));
+  // Near the end of its rope: suggest carrying on with another CLI.
+  const urgent =
+    (ctx?.percent ?? 0) >= 90 ||
+    (props.agent.agent === "claude" && (fiveHour?.usedPercent ?? 0) >= 95);
   const context =
     ctx?.percent != null && ctx.limit !== null
       ? t("contextOf", { pct: Math.round(ctx.percent), limit: compact(ctx.limit) }) +
         (ctx.model ? ` · ${ctx.model}` : "")
       : undefined;
   return (
-    <button
-      type="button"
-      aria-label={context && `${props.agent.label ?? props.agent.name} · ${context}`}
-      onClick={() => void api.paneFocus(props.agent.pane)}
-      className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-body text-fg-muted transition-colors duration-150 hover:bg-hover hover:text-fg"
-    >
-      <AgentIcon agent={props.agent.agent} className="size-4" />
-      <span className="truncate">{props.agent.label ?? props.agent.name}</span>
-      {props.space && <span className="truncate text-fg-subtle text-xs">{props.space}</span>}
-      <span className="ml-auto shrink-0 text-fg-subtle text-xs tabular-nums">{props.elapsed}</span>
-      {ctx?.percent != null && context && (
-        <Tooltip label={context}>
-          <span className="flex shrink-0 items-center gap-1 text-fg-subtle text-xs tabular-nums">
-            <Ring percent={ctx.percent} />
-            {Math.round(ctx.percent)}%
-          </span>
-        </Tooltip>
-      )}
-      {ctx && ctx.percent === null && (
-        <Tooltip label={t("contextPending")}>
-          <span className="shrink-0 text-fg-subtle text-xs">—</span>
-        </Tooltip>
-      )}
-      <StatusDot status={props.status} />
-    </button>
+    <div className="group flex h-9 items-center rounded-lg pr-1 transition-colors duration-150 hover:bg-hover">
+      <button
+        type="button"
+        aria-label={context && `${props.agent.label ?? props.agent.name} · ${context}`}
+        onClick={() => void api.paneFocus(props.agent.pane)}
+        className="flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2 text-left text-body text-fg-muted transition-colors duration-150 hover:text-fg"
+      >
+        <AgentIcon agent={props.agent.agent} className="size-4" />
+        <span className="truncate">{props.agent.label ?? props.agent.name}</span>
+        {props.space && <span className="truncate text-fg-subtle text-xs">{props.space}</span>}
+        <span className="ml-auto shrink-0 text-fg-subtle text-xs tabular-nums">
+          {props.elapsed}
+        </span>
+        {ctx?.percent != null && context && (
+          <Tooltip label={context}>
+            <span className="flex shrink-0 items-center gap-1 text-fg-subtle text-xs tabular-nums">
+              <Ring percent={ctx.percent} />
+              {Math.round(ctx.percent)}%
+            </span>
+          </Tooltip>
+        )}
+        {ctx && ctx.percent === null && (
+          <Tooltip label={t("contextPending")}>
+            <span className="shrink-0 text-fg-subtle text-xs">—</span>
+          </Tooltip>
+        )}
+        <StatusDot status={props.status} />
+      </button>
+      <HandoffMenu pane={props.agent.pane} agent={props.agent.agent} urgent={urgent} />
+    </div>
   );
 }

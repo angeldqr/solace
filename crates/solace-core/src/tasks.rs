@@ -192,6 +192,93 @@ pub fn pick_kind(lead: &str, candidates: &[(&str, Option<f64>)]) -> String {
         .to_string()
 }
 
+/// The commands that must pass before a task counts as done. `.solace/checks.toml` in the
+/// repository (`commands = [...]`, an empty list turns checks off) wins; otherwise they are
+/// guessed from the worktree: package.json scripts (typecheck, lint, test), Cargo.toml or a
+/// pytest project. `local` reads the user's own `.solace` folder, `tree` the worktree.
+pub fn checks(
+    local: impl Fn(&str) -> Option<String>,
+    tree: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    if let Some(text) = local("checks.toml")
+        && let Ok(table) = text.parse::<toml::Table>()
+        && let Some(list) = table.get("commands").and_then(toml::Value::as_array)
+    {
+        return list
+            .iter()
+            .filter_map(|c| c.as_str().map(str::trim).filter(|c| !c.is_empty()))
+            .map(str::to_string)
+            .collect();
+    }
+    if let Some(text) = tree("package.json")
+        && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+    {
+        let runner = [
+            ("pnpm-lock.yaml", "pnpm"),
+            ("yarn.lock", "yarn"),
+            ("bun.lock", "bun"),
+            ("bun.lockb", "bun"),
+        ]
+        .iter()
+        .find(|(lock, _)| tree(lock).is_some())
+        .map_or("npm", |(_, runner)| runner);
+        let scripts = json.get("scripts");
+        return ["typecheck", "lint", "test"]
+            .iter()
+            .filter(|name| {
+                scripts
+                    .and_then(|s| s.get(**name))
+                    .and_then(serde_json::Value::as_str)
+                    // npm init's placeholder only fails.
+                    .is_some_and(|s| !s.contains("no test specified"))
+            })
+            .map(|name| format!("{runner} run {name}"))
+            .collect();
+    }
+    if tree("Cargo.toml").is_some() {
+        return vec!["cargo test".into()];
+    }
+    if tree("pyproject.toml").is_some_and(|t| t.contains("pytest")) {
+        return vec!["python -m pytest".into()];
+    }
+    Vec::new()
+}
+
+/// Files that more than one task changed: (task, other task, files), each pair once.
+pub fn overlaps(changes: &[(String, Vec<String>)]) -> Vec<(String, String, Vec<String>)> {
+    let mut out = Vec::new();
+    for (i, (a, files_a)) in changes.iter().enumerate() {
+        for (b, files_b) in &changes[i + 1..] {
+            let mut shared: Vec<String> = files_a
+                .iter()
+                .filter(|f| files_b.contains(f))
+                .cloned()
+                .collect();
+            shared.sort();
+            shared.dedup();
+            if !shared.is_empty() {
+                out.push((a.clone(), b.clone(), shared));
+            }
+        }
+    }
+    out
+}
+
+/// A merge order that fuses the least entangled tasks first, so conflicts pile up at the end
+/// where one person can sort them out once. Ties keep the tasks' own order.
+pub fn merge_order(ids: &[String], overlaps: &[(String, String, Vec<String>)]) -> Vec<String> {
+    let weight = |id: &String| -> usize {
+        overlaps
+            .iter()
+            .filter(|(a, b, _)| a == id || b == id)
+            .map(|(_, _, files)| files.len())
+            .sum()
+    };
+    let mut order = ids.to_vec();
+    order.sort_by_key(weight);
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +447,51 @@ mod tests {
         assert!(p.to_lowercase().contains("do not install"));
         let shared = worker_prompt("b1x-2", &spec("t", "p"), None);
         assert!(shared.contains("Other agents edit this folder") && !shared.contains("worktree"));
+    }
+
+    #[test]
+    fn checks_come_from_the_config_or_the_project() {
+        let none = |_: &str| None::<String>;
+        let configured =
+            |f: &str| (f == "checks.toml").then(|| "commands = [\"make ci\", \" \"]".into());
+        assert_eq!(checks(configured, none), vec!["make ci".to_string()]);
+        let off = |f: &str| (f == "checks.toml").then(|| "commands = []".into());
+        let cargo = |f: &str| (f == "Cargo.toml").then(String::new);
+        assert!(
+            checks(off, cargo).is_empty(),
+            "an empty list turns checks off"
+        );
+        let node = |f: &str| match f {
+            "package.json" => Some(
+                r#"{"scripts":{"test":"vitest run","lint":"biome check","dev":"vite"}}"#.into(),
+            ),
+            "pnpm-lock.yaml" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(checks(none, node), vec!["pnpm run lint", "pnpm run test"]);
+        let placeholder = |f: &str| {
+            (f == "package.json").then(|| {
+                r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#.into()
+            })
+        };
+        assert!(checks(none, placeholder).is_empty());
+        assert_eq!(checks(none, cargo), vec!["cargo test"]);
+        assert!(checks(none, none).is_empty());
+    }
+
+    #[test]
+    fn overlapping_files_and_merge_order() {
+        let changes = vec![
+            (
+                "t1".to_string(),
+                vec!["a.rs".to_string(), "b.rs".to_string()],
+            ),
+            ("t2".to_string(), vec!["b.rs".to_string()]),
+            ("t3".to_string(), vec!["c.rs".to_string()]),
+        ];
+        let found = overlaps(&changes);
+        assert_eq!(found, vec![("t1".into(), "t2".into(), vec!["b.rs".into()])]);
+        let ids: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
+        assert_eq!(merge_order(&ids, &found), vec!["t3", "t1", "t2"]);
     }
 }

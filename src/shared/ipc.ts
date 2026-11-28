@@ -65,6 +65,7 @@ export const api = {
   spaceActivate: (space: SpaceId) => invoke("space_activate", { space }),
   tabNew: (space: SpaceId) => invoke("tab_new", { space }),
   tabNewAgent: (space: SpaceId, kind: string) => invoke("tab_new_agent", { space, kind }),
+  agentHandoff: (pane: PaneId, to: string) => invoke("agent_handoff", { pane, to }),
   /** Agents found on PATH, as [id, name]. */
   agentsInstalled: () => invoke<[string, string][]>("agents_installed"),
   tabActivate: (tab: TabId) => invoke("tab_activate", { tab }),
@@ -134,6 +135,10 @@ export interface TaskView {
   error: string | null;
   /** Unix ms of the last status change. */
   since: number;
+  /** Whether the project's checks passed when it reported done; null before, or with none. */
+  checks: boolean | null;
+  /** Other tasks of the batch that changed the same files. */
+  conflicts: { task: string; files: string[] }[];
 }
 
 /** What one `solace tasks start` launched. */

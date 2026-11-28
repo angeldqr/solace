@@ -341,6 +341,21 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_permission_prompt_is_blocked() {
+        let rows = screen(&[
+            "Requesting permission for:",
+            "   git diff src/a.rs",
+            "Run this command?",
+            "> 1. Yes, run command",
+            "esc to cancel",
+        ]);
+        assert_eq!(
+            agent("antigravity").detect("", &rows),
+            Some(AgentState::Blocked)
+        );
+    }
+
+    #[test]
     fn context_is_read_from_the_footer() {
         let opencode = agent("opencode");
         let ctx = opencode

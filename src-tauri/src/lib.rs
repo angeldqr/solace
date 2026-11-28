@@ -144,6 +144,8 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || usage::watch(handle));
             let handle = app.handle().clone();
+            std::thread::spawn(move || tasks::watch_conflicts(handle));
+            let handle = app.handle().clone();
             std::thread::spawn(move || settings::refresh_integrations(&handle));
             Ok(())
         })
@@ -187,6 +189,7 @@ pub fn run() {
             settings::system_toasts_enabled,
             settings::integrations_installed,
             settings::integration_set,
+            orchestration::agent_handoff,
             settings::open_log_dir,
         ])
         .build(tauri::generate_context!())

@@ -1,6 +1,6 @@
 ---
 name: solace
-description: Delegate work to other AI coding agents running beside you in Solace. Use when SOLACE_ENV=1 and a task splits into parts another agent (Codex, Claude Code, Antigravity, ...) can do in parallel, or when you want a second agent to review your work, or when the user gives several independent tasks: fan them out in parallel with `solace tasks start`.
+description: Delegate work to other AI coding agents running beside you in Solace. Use when SOLACE_ENV=1 and a task splits into parts another agent (Codex, Claude Code, Antigravity, ...) can do in parallel, or when you want a second agent to review your work, or when the user gives several independent tasks: fan them out in parallel with `solace tasks start`. Also when you near your usage or context limit and the work should continue in another CLI (`solace agent handoff`).
 ---
 
 # Solace: work with other agents
@@ -83,6 +83,15 @@ solace tasks start --file $env:TEMP\tasks.json
   asks. Then `solace tasks clean <batch>` closes the panes and removes the worktrees. It refuses
   while a task still runs or a worktree has uncommitted work. Never add `--force` unless the user
   explicitly asks for it: it throws that work away. Branches are always kept.
+- Before a task counts as done, Solace runs the project's checks in its worktree (from
+  `.solace/checks.toml` `commands = [...]`, else the package.json `typecheck`, `lint` and `test`
+  scripts, `cargo test` or pytest). A worker whose checks fail gets the error from `task done`
+  and fixes it; the board shows ✓ or ✗ per task. `commands = []` in `.solace/checks.toml` turns
+  checks off. Start the review round only on tasks whose `checks` are `true` (or `null` when the
+  project has none).
+- Each task lists `conflicts`: other tasks of the batch that changed the same files. `tasks wait`
+  also returns `mergeOrder`, the least entangled tasks first. If two running tasks clash, tell the
+  user early; when merging, follow `mergeOrder` and resolve the shared files last.
 - Worktrees live in `.solace/` inside the repository, which has its own `.gitignore`. Tools that
   ignore `.gitignore` (some test runners, bundlers, searches) may need `.solace` excluded.
 
@@ -106,6 +115,21 @@ A reviewer that finds nothing to fix reports with `solace task done --no-changes
 (no commits needed; uncommitted changes are still refused). Then summarise the findings for the user;
 merge only when they ask.
 
+## Hand your work to another CLI
+
+When you are close to your usage limit or your context is nearly full (or the user asks to "seguir
+con Codex", "continue in Codex"...), hand the work over instead of stopping half-way:
+
+```sh
+solace agent handoff <your pane id or name> --to codex
+```
+
+First write a handoff note to `.solace/handoff-$SOLACE_PANE_ID.md` in your folder (goal, what is
+done, what is left, files touched, decisions, how to check); then run the command. Solace starts the
+other CLI in a new pane beside you, in the same folder, and tells it to read the note and carry on.
+The user can also do this from the agent list in Solace ("Continue in…"): then Solace asks you for
+the note; write only that file and stop. Without a note, Solace writes one from git.
+
 ## If SOLACE_TASK_ID is set, you are a worker
 
 Another agent started you for one task. Do only that task, in your folder (edit only inside it). If
@@ -126,6 +150,17 @@ solace pane split [--down]        # an empty shell next to yours
 solace pane close <name|id>
 solace pane list
 ```
+
+## Recipes
+
+| The user says | Do |
+| --- | --- |
+| "Tengo estas 4 tareas…", "do A, B and C" | One `solace tasks start` with a task each, then `tasks wait` |
+| "Que Codex revise lo de Claude" | After the batch: a review batch with `base` = each branch and `kind` = the other CLI |
+| "Pídele una segunda opinión a Codex" | `agent start second --kind codex --prompt "..."`, then `agent wait second` |
+| "Sigue con Codex, se me acaba Claude" | `agent handoff $SOLACE_PANE_ID --to codex` |
+| "¿Cómo van?" | `tasks list` (no waiting) and report each task's status, checks and conflicts |
+| "Fusiona" / "merge them" | Merge the branches in `mergeOrder`, run the checks, then `tasks clean <batch>` |
 
 ## Good practice
 

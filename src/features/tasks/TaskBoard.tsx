@@ -1,4 +1,4 @@
-import { ChevronRight, Trash2 } from "lucide-react";
+import { Check, ChevronRight, Trash2, TriangleAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type AgentStatus, statusOf, useAgents } from "../../shared/agents";
 import { t } from "../../shared/i18n";
@@ -118,6 +118,38 @@ function TaskRow({ task }: { task: TaskView }) {
               className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`}
             />
           </button>
+        )}
+        {task.conflicts.length > 0 && (
+          <Tooltip
+            label={task.conflicts
+              .map((c) =>
+                t("taskConflict", { task: c.task, files: c.files.slice(0, 3).join(", ") }),
+              )
+              .join("\n")}
+          >
+            <TriangleAlert
+              role="img"
+              aria-label={t("taskConflictShort")}
+              className="size-3.5 shrink-0 text-warning"
+            />
+          </Tooltip>
+        )}
+        {task.checks !== null && (
+          <Tooltip label={t(task.checks ? "taskChecksPassed" : "taskChecksFailed")}>
+            {task.checks ? (
+              <Check
+                role="img"
+                aria-label={t("taskChecksPassed")}
+                className="size-3.5 shrink-0 text-success"
+              />
+            ) : (
+              <X
+                role="img"
+                aria-label={t("taskChecksFailed")}
+                className="size-3.5 shrink-0 text-danger"
+              />
+            )}
+          </Tooltip>
         )}
         {task.status === "closed" && (
           <span className="shrink-0 text-2xs text-fg-subtle">{t("taskClosed")}</span>

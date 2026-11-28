@@ -84,11 +84,11 @@ packages = []
 
 # TODO: no `agent.context` yet; find where Antigravity prints its context use.
 
-# TODO: these rules are carried over from Gemini CLI; check them against the real Antigravity UI.
+# The status line integration reports the exact state; these read the screen without it.
 [[agent.rule]]
 state = "blocked"
 region = "bottom:30"
-regex = '(?i)│ apply this change|│ allow execution|waiting for user confirmation|│ do you want to proceed'
+regex = '(?i)requesting permission for:|run this command\?|│ apply this change|│ allow execution|waiting for user confirmation|│ do you want to proceed'
 
 [[agent.rule]]
 state = "working"

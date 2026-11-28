@@ -59,6 +59,16 @@ pub struct Task {
     seen: Option<Instant>,
     /// Its agent was there and has been gone for a while (the pane is a plain shell now).
     gone: bool,
+    /// Whether the project's checks passed when it reported done; `None` before, or with none.
+    checks: Option<bool>,
+    /// Other tasks of the batch that changed the same files.
+    conflicts: Vec<Conflict>,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+pub struct Conflict {
+    task: String,
+    files: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -77,6 +87,8 @@ pub struct TaskView {
     summary: Option<String>,
     error: Option<String>,
     since: u64,
+    checks: Option<bool>,
+    conflicts: Vec<Conflict>,
 }
 
 #[derive(Clone, Serialize)]
@@ -127,6 +139,8 @@ fn task_view(s: &AppState, t: &Task) -> TaskView {
             (status_of(s, t) == TaskStatus::Closed && t.gone).then(|| "agent exited".into())
         }),
         since: t.since,
+        checks: t.checks,
+        conflicts: t.conflicts.clone(),
     }
 }
 
@@ -460,6 +474,8 @@ pub fn start(
             summary: None,
             error,
             since: now_ms(),
+            checks: None,
+            conflicts: Vec::new(),
             seen: None,
             gone: false,
         });
@@ -595,6 +611,21 @@ pub fn done(
             ));
         }
     }
+    let mut passed = None;
+    // shortcut: checks run on Windows/macOS/Linux folders only; under WSL they would need the distro's toolchain.
+    if !failed
+        && !wsl
+        && let (Some(dir), Some(top)) = (&worktree, &top)
+    {
+        if let Err(err) = run_checks(dir, top) {
+            modify(app, task, |t| {
+                t.checks = Some(false);
+                t.error = Some(err.lines().next().unwrap_or_default().to_string());
+            });
+            return Err(err);
+        }
+        passed = Some(true);
+    }
     let summary: String = summary.chars().take(SUMMARY_MAX).collect();
     modify(app, task, |t| {
         t.status = if failed {
@@ -605,8 +636,141 @@ pub fn done(
         t.summary = Some(summary);
         t.error = failed.then(|| "the agent reported it could not finish".to_string());
         t.since = now_ms();
+        t.checks = passed;
     });
     Ok(json!({ "task": task, "status": if failed { "failed" } else { "done" } }))
+}
+
+/// One check may take this long (a first build in a fresh worktree is slow).
+const CHECK_WITHIN: Duration = Duration::from_secs(15 * 60);
+
+/// The project's checks in the worktree; the first failure is the error the worker sees.
+fn run_checks(dir: &Path, top: &Path) -> Result<()> {
+    let local = |f: &str| std::fs::read_to_string(top.join(".solace").join(f)).ok();
+    let tree = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    // Worktrees share the repository's build folder instead of each building from scratch.
+    let env: Vec<(&str, String)> = match std::env::var_os("CARGO_TARGET_DIR") {
+        None => vec![("CARGO_TARGET_DIR", top.join("target").display().to_string())],
+        Some(_) => Vec::new(),
+    };
+    for command in solace_core::tasks::checks(local, tree) {
+        let outcome = solace_infra::checks::run(dir, &command, &env, CHECK_WITHIN);
+        if !outcome.ok {
+            return Err(format!(
+                "checks failed: `{command}`\n{}\n\nFix it, commit, and run solace task done again. If the failure has nothing to do with your task, report it with --failed and say why. (Checks come from .solace/checks.toml, or the project's test, lint and typecheck scripts.)",
+                outcome.output
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A task the conflict watcher looks at: (id, worktree, base commit, branch).
+type Watched = (String, PathBuf, String, String);
+
+/// Every so often: which tasks of a batch changed the same files. Runs git outside the lock.
+pub fn watch_conflicts(app: AppHandle) {
+    const EVERY: Duration = Duration::from_secs(20);
+    loop {
+        thread::sleep(EVERY);
+        let batches: Vec<(String, PathBuf, bool, Vec<Watched>)> = with_state(&app, |s| {
+            s.batches
+                .iter()
+                .filter_map(|b| {
+                    let tasks: Vec<_> = b
+                        .tasks
+                        .iter()
+                        .filter(|t| status_of(s, t) != TaskStatus::Closed)
+                        .filter_map(|t| {
+                            Some((
+                                t.id.clone(),
+                                t.worktree.clone()?,
+                                t.base.clone()?,
+                                t.branch.clone()?,
+                            ))
+                        })
+                        .collect();
+                    Some((b.id.clone(), b.top.clone()?, b.wsl, tasks))
+                })
+                .filter(|(_, _, _, tasks)| tasks.len() > 1)
+                .collect()
+        });
+        for (batch, top, wsl, tasks) in batches {
+            let changes: Vec<(String, Vec<String>)> = tasks
+                .iter()
+                .filter_map(|(id, dir, base, branch)| {
+                    Some((
+                        id.clone(),
+                        git::changed_files(&top, dir, base, branch, wsl).ok()?,
+                    ))
+                })
+                .collect();
+            let found = solace_core::tasks::overlaps(&changes);
+            let new = with_state(&app, |s| {
+                let Some(b) = s.batches.iter_mut().find(|b| b.id == batch) else {
+                    return Vec::new();
+                };
+                let mut new = Vec::new();
+                for t in &mut b.tasks {
+                    let conflicts: Vec<Conflict> = found
+                        .iter()
+                        .filter_map(|(a, other, files)| {
+                            let task = if *a == t.id {
+                                other
+                            } else if *other == t.id {
+                                a
+                            } else {
+                                return None;
+                            };
+                            Some(Conflict {
+                                task: task.clone(),
+                                files: files.clone(),
+                            })
+                        })
+                        .collect();
+                    for c in &conflicts {
+                        if !t.conflicts.iter().any(|old| old.task == c.task) && t.id < c.task {
+                            new.push((t.id.clone(), c.clone()));
+                        }
+                    }
+                    t.conflicts = conflicts;
+                }
+                emit(&app, s);
+                new
+            });
+            for (task, c) in new {
+                notify_conflict(&app, &task, &c);
+            }
+        }
+    }
+}
+
+/// A toast the first time two tasks touch the same file, while there is still time to steer.
+fn notify_conflict(app: &AppHandle, task: &str, c: &Conflict) {
+    use tauri_plugin_notification::NotificationExt;
+    let spanish = with_state(app, |s| s.locale.starts_with("es"));
+    let file = c.files.first().map(String::as_str).unwrap_or_default();
+    let more = c.files.len().saturating_sub(1);
+    let (title, body) = if spanish {
+        (
+            format!("Las tareas {task} y {} tocan los mismos archivos", c.task),
+            if more > 0 {
+                format!("{file} y {more} más")
+            } else {
+                file.to_string()
+            },
+        )
+    } else {
+        (
+            format!("Tasks {task} and {} change the same files", c.task),
+            if more > 0 {
+                format!("{file} and {more} more")
+            } else {
+                file.to_string()
+            },
+        )
+    };
+    let _ = app.notification().builder().title(title).body(body).show();
 }
 
 pub fn wait(
@@ -642,8 +806,20 @@ pub fn wait(
             .find(|b| b.id == id)
             .ok_or_else(|| format!("batch {id:?} was cleaned up"))?;
         let view = batch_view(s, batch);
+        let ids: Vec<String> = batch.tasks.iter().map(|t| t.id.clone()).collect();
+        let pairs: Vec<(String, String, Vec<String>)> = batch
+            .tasks
+            .iter()
+            .flat_map(|t| {
+                t.conflicts
+                    .iter()
+                    .filter(|c| t.id < c.task)
+                    .map(|c| (t.id.clone(), c.task.clone(), c.files.clone()))
+            })
+            .collect();
         Ok(json!({
             "batch": id, "base": view.base, "timedOut": !finished, "tasks": view.tasks,
+            "mergeOrder": solace_core::tasks::merge_order(&ids, &pairs),
         }))
     })
 }

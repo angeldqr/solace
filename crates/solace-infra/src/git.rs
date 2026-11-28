@@ -308,15 +308,69 @@ pub fn worktree_add(
     if !matches!((&real, &real_top), (Ok(r), Ok(t)) if r.starts_with(t)) {
         return Err(LINKED.into());
     }
-    let ignore = solace.join(".gitignore");
-    if fs::symlink_metadata(&ignore).is_err() {
-        fs::write(&ignore, "*\n").map_err(|e| e.to_string())?;
-    }
+    solace_dir(top)?;
     run(worktree_command(
         top,
         wsl,
         &["worktree", "add", "-b", branch, rel_dir, base],
     ))
+}
+
+/// `top/.solace`, created with its own `.gitignore` so nothing in it shows up as a change.
+/// Refused when it is a link: what Solace writes there must stay in the folder.
+pub fn solace_dir(top: &Path) -> Result<PathBuf, String> {
+    let solace = top.join(".solace");
+    unlinked(top)?;
+    fs::create_dir_all(&solace).map_err(|e| e.to_string())?;
+    unlinked(top)?;
+    let ignore = solace.join(".gitignore");
+    if fs::symlink_metadata(&ignore).is_err() {
+        fs::write(&ignore, "*\n").map_err(|e| e.to_string())?;
+    }
+    Ok(solace)
+}
+
+/// Files a task touched: committed on `branch` since `base`, plus what its worktree holds
+/// uncommitted (untracked included). Paths are relative to the repository, sorted.
+pub fn changed_files(
+    top: &Path,
+    worktree: &Path,
+    base: &str,
+    branch: &str,
+    wsl: bool,
+) -> Result<Vec<String>, String> {
+    let range = format!("{base}...{branch}");
+    let committed = text(top, wsl, &["diff", "--name-only", "-z", &range])?;
+    let mut files: Vec<String> = committed
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+        .collect();
+    let status = text(
+        worktree,
+        wsl,
+        &["status", "--porcelain", "-z", "--untracked-files=all"],
+    )?;
+    files.extend(porcelain_paths(&status));
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// Paths in `git status --porcelain -z` output; a rename's second entry is its old name.
+fn porcelain_paths(status: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut parts = status.split('\0');
+    while let Some(entry) = parts.next() {
+        let Some((xy, path)) = entry.split_at_checked(3) else {
+            continue;
+        };
+        out.push(path.to_string());
+        if xy.starts_with('R') || xy.starts_with('C') {
+            parts.next();
+        }
+    }
+    out
 }
 
 /// Removes a worktree. Without `force` git refuses one with uncommitted changes.
@@ -1018,5 +1072,14 @@ mod tests {
         assert_eq!(current_branch(&root).as_deref(), Some("0123456"));
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn porcelain_paths_skip_old_names_of_renames() {
+        let status = " M src/a.rs\0R  new.rs\0old.rs\0?? notes.md\0";
+        assert_eq!(
+            porcelain_paths(status),
+            vec!["src/a.rs", "new.rs", "notes.md"]
+        );
     }
 }
