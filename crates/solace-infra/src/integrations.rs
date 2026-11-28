@@ -596,7 +596,7 @@ fn trust_claude(home: &Path, top: &Path, worktree: &Path) -> Option<()> {
     entry
         .as_object_mut()?
         .insert("hasTrustDialogAccepted".into(), true.into());
-    crate::persist::save(&fs::canonicalize(&file).ok()?, &config).ok()
+    write_settings(&fs::canonicalize(&file).ok()?, &config).ok()
 }
 
 fn trust_antigravity(home: &Path, top: &Path, worktree: &Path) -> Option<()> {
@@ -612,7 +612,13 @@ fn trust_antigravity(home: &Path, top: &Path, worktree: &Path) -> Option<()> {
         return None;
     }
     let shown = worktree.to_string_lossy();
-    let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string();
+    let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown);
+    // git gives the repo top with forward slashes; Windows paths are stored with backslashes only.
+    let shown = if cfg!(windows) {
+        shown.replace('/', "\\")
+    } else {
+        shown.to_string()
+    };
     if list
         .iter()
         .any(|t| t.as_str().is_some_and(|t| norm(t) == norm(&shown)))
@@ -966,6 +972,7 @@ a && b
         assert_eq!(after["projects"][&tree_key]["hasTrustDialogAccepted"], true);
         assert_eq!(after["projects"][&key], trusted["projects"][&key]);
         assert_eq!(after["theme"], "dark");
+        assert!(home.join(".claude.json.solace-backup").exists());
         assert!(!home.join(".claude.json.lock").exists());
 
         fs::create_dir_all(agy_settings(&home).parent().unwrap()).unwrap();
@@ -980,7 +987,13 @@ a && b
         let agy = read_settings(&agy_settings(&home)).unwrap();
         let list = agy["trustedWorkspaces"].as_array().unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list[1], tree.to_string_lossy().as_ref());
+        if cfg!(windows) {
+            assert!(!list[1].as_str().unwrap().contains('/'));
+        }
+        assert_eq!(
+            list[1].as_str().unwrap().replace('\\', "/"),
+            tree.to_string_lossy().replace('\\', "/")
+        );
 
         assert!(trust_worktree("kimi", &home, &top, &tree).is_empty());
         let dir = home.join(".kimi-code/workspace-trust");

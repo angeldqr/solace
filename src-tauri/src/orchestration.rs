@@ -388,11 +388,18 @@ const SUBMIT_RETRY_AFTER: Duration = Duration::from_secs(3);
 /// Types `text` as a paste plus Enter. If the agent is still idle a moment later the Enter was
 /// lost, so it is sent once more (never when the agent asks something: that would answer it).
 pub(crate) fn submit(app: &AppHandle, pane: PaneId, text: &str) -> Result<()> {
+    let typed_at = Instant::now();
     type_text(app, pane, text, true, true)?;
     let app = app.clone();
     thread::spawn(move || {
         thread::sleep(SUBMIT_RETRY_AFTER);
-        if with_state(&app, |s| agent_in(s, pane)).is_some_and(|(_, st)| st == AgentState::Idle) {
+        // The user typing in the pane meanwhile means the Enter is theirs to give.
+        let user_typed = with_state(&app, |s| {
+            s.typed.get(&pane).is_some_and(|(at, _)| *at > typed_at)
+        });
+        if !user_typed
+            && with_state(&app, |s| agent_in(s, pane)).is_some_and(|(_, st)| st == AgentState::Idle)
+        {
             with_state(&app, |s| {
                 s.ptys.get(&pane).map(|pty| pty.write(b"\r".to_vec()))
             });

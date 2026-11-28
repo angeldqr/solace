@@ -323,13 +323,31 @@ fn shell_exited(app: &AppHandle, pane: PaneId, code: Option<u32>) {
     }
 }
 
+/// What the terminal itself sends back (focus reports, cursor position and device attribute
+/// replies): not the user typing.
+fn is_terminal_reply(data: &str) -> bool {
+    let Some(rest) = data.strip_prefix("\x1b[") else {
+        return false;
+    };
+    let cursor_report = rest.strip_suffix('R').is_some_and(|p| {
+        p.split_once(';').is_some_and(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        })
+    });
+    matches!(rest, "I" | "O")
+        || cursor_report
+        || (rest.starts_with(['?', '>']) && rest.ends_with('c'))
+}
+
 /// False when the pane has no shell (it ended), so the UI can offer to start a new one.
 #[tauri::command]
 pub fn pty_write(state: State<Shared>, pane: PaneId, data: String) -> bool {
     let mut state = state.lock().unwrap();
-    // Escape sequences (focus reports, terminal replies, arrows) aren't a message being typed.
-    if !data.starts_with('\x1b') {
-        let enter = data.contains('\r');
+    if !is_terminal_reply(&data) {
+        // A paste never submits, so only Enter typed outside one counts.
+        let enter = !data.starts_with("\x1b[200~") && data.contains('\r');
         state.typed.insert(pane, (std::time::Instant::now(), enter));
     }
     let pty = state.ptys.get(&pane);
@@ -356,7 +374,30 @@ pub fn pty_pause(state: State<Shared>, pane: PaneId, paused: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::installed_agents;
+    use super::{installed_agents, is_terminal_reply};
+
+    #[test]
+    fn only_terminal_replies_are_not_user_input() {
+        for reply in [
+            "\x1b[I",
+            "\x1b[O",
+            "\x1b[12;40R",
+            "\x1b[?62;4c",
+            "\x1b[>0;10;1c",
+        ] {
+            assert!(is_terminal_reply(reply), "{reply:?}");
+        }
+        for input in [
+            "a",
+            "\x1b[200~hi\x1b[201~",
+            "\x1b[A",
+            "\x1b",
+            "\x1b[;R",
+            "\r",
+        ] {
+            assert!(!is_terminal_reply(input), "{input:?}");
+        }
+    }
 
     #[test]
     fn only_agents_on_path_are_offered_unless_wsl() {

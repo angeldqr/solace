@@ -189,9 +189,6 @@ pub fn observe(s: &mut AppState) -> bool {
     changed
 }
 
-/// A lead that typed this recently may be mid-message.
-const DRAFT_WITHIN: Duration = Duration::from_secs(5);
-
 /// Notices to type into leads whose batch has just finished. A lead that is busy or being typed
 /// to is asked again on the next call; a lead that is gone is forgotten.
 pub fn wake_lines(s: &mut AppState) -> Vec<(PaneId, String)> {
@@ -205,7 +202,7 @@ pub fn wake_lines(s: &mut AppState) -> Vec<(PaneId, String)> {
         let drafting = b
             .lead
             .and_then(|p| s.typed.get(&p))
-            .is_some_and(|(at, enter)| !enter || at.elapsed() < DRAFT_WITHIN);
+            .is_some_and(|(at, enter)| solace_core::tasks::drafting(at.elapsed(), *enter));
         let done = b
             .tasks
             .iter()
@@ -854,18 +851,19 @@ pub fn wait(
 
 /// Closes the batch's panes and removes its worktrees. Without `force` git refuses a worktree
 /// with uncommitted changes, which is the guard against losing work. Branches are never deleted.
-/// The panes a clean-up may close: those still named after their task (so the pane really is the
-/// one the task created), and never the lead or the pane that asked.
+/// The panes a clean-up may close: each task's recorded pane while it still has a shell (pane ids
+/// are never reused, and the name is dropped when its agent quits, so it can't be required), and
+/// never the lead or the pane that asked.
 fn closable(
     tasks: &[(String, Option<PaneId>)],
-    names: &std::collections::HashMap<PaneId, String>,
+    alive: impl Fn(PaneId) -> bool,
     protected: &[Option<PaneId>],
 ) -> Vec<PaneId> {
     tasks
         .iter()
-        .filter_map(|(id, pane)| {
+        .filter_map(|(_, pane)| {
             let pane = (*pane)?;
-            (names.get(&pane) == Some(id) && !protected.contains(&Some(pane))).then_some(pane)
+            (alive(pane) && !protected.contains(&Some(pane))).then_some(pane)
         })
         .collect()
 }
@@ -902,7 +900,7 @@ pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) ->
             .collect();
         let owned: Vec<(String, Option<PaneId>)> =
             b.tasks.iter().map(|t| (t.id.clone(), t.pane)).collect();
-        let panes = closable(&owned, &s.names, &[b.lead, from]);
+        let panes = closable(&owned, |p| s.ptys.contains_key(&p), &[b.lead, from]);
         Ok::<_, String>((b.top.clone(), b.wsl, items, panes))
     })?;
     // Before anything is closed: a worktree with unsaved work must not lose its pane either.
@@ -961,7 +959,6 @@ pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn clean_up_closes_only_the_panes_its_tasks_created() {
@@ -971,14 +968,10 @@ mod tests {
             ("b1-3".to_string(), Some(PaneId(14))),
             ("b1-4".to_string(), None),
         ];
-        let names: HashMap<PaneId, String> = [
-            (PaneId(12), "b1-1".to_string()),
-            (PaneId(13), "other".to_string()), // the id now belongs to something else
-            (PaneId(14), "b1-3".to_string()),
-        ]
-        .into();
+        // 12's agent quit (its name is gone) but its shell lives on; 13 has no shell any more.
+        let alive = |p: PaneId| p != PaneId(13);
         // 14 is also the caller: never closed.
-        let closed = closable(&tasks, &names, &[Some(PaneId(1)), Some(PaneId(14))]);
+        let closed = closable(&tasks, alive, &[Some(PaneId(1)), Some(PaneId(14))]);
         assert_eq!(closed, vec![PaneId(12)]);
     }
 }

@@ -261,14 +261,16 @@ fn networked_agents(app: &AppHandle) -> Vec<&'static str> {
     let Ok(home) = crate::settings::home() else {
         return Vec::new();
     };
-    let state = app.state::<Shared>();
-    let state = state.lock().unwrap();
-    let mut kinds: Vec<&'static str> = state
-        .agents
-        .keys()
-        .filter_map(|&pane| Some(crate::agents::agent_in(&state, pane)?.0))
-        .filter(|a| ["kimi", "opencode"].contains(a))
-        .collect();
+    let mut kinds: Vec<&'static str> = {
+        let state = app.state::<Shared>();
+        let state = state.lock().unwrap();
+        state
+            .agents
+            .keys()
+            .filter_map(|&pane| Some(crate::agents::agent_in(&state, pane)?.0))
+            .filter(|a| ["kimi", "opencode"].contains(a))
+            .collect()
+    };
     kinds.sort_unstable();
     kinds.dedup();
     kinds.retain(|a| solace_infra::integrations::installed(a, &home));

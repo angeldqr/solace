@@ -14,13 +14,13 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     }
     let tmp = path.with_extension("tmp");
     let mut file = File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec_pretty(value)?)?;
-    file.sync_all()?;
-    // Keeps a private file (~/.claude.json is 0600) private.
+    // Before any content is written: keeps a private file (~/.claude.json is 0600) private.
     #[cfg(unix)]
     if let Ok(existing) = fs::metadata(path) {
         file.set_permissions(existing.permissions())?;
     }
+    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    file.sync_all()?;
     drop(file);
     fs::rename(&tmp, path)
 }

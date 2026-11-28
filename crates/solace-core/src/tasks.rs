@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
 use crate::agents::AgentState;
 
 /// Most workers one batch may start; more would make panes too small to read.
@@ -262,6 +264,13 @@ pub enum Wake {
     Skip,
 }
 
+/// Whether a lead that last got input `since_last_input` ago may be mid-message: always within
+/// 5 s, and until 2 minutes pass when the last input wasn't an Enter (an untouched draft is abandoned).
+pub fn drafting(since_last_input: Duration, ended_with_enter: bool) -> bool {
+    since_last_input < Duration::from_secs(5)
+        || (!ended_with_enter && since_last_input < Duration::from_secs(120))
+}
+
 /// `lead` is the state of the agent in the lead's pane, `None` when there is none.
 pub fn wake(lead: Option<AgentState>, drafting: bool) -> Wake {
     match lead {
@@ -456,6 +465,15 @@ mod tests {
         assert_eq!(found, vec![("t1".into(), "t2".into(), vec!["b.rs".into()])]);
         let ids: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
         assert_eq!(merge_order(&ids, &found), vec!["t3", "t1", "t2"]);
+    }
+
+    #[test]
+    fn a_draft_is_abandoned_after_two_minutes() {
+        let s = Duration::from_secs;
+        assert!(drafting(s(1), true));
+        assert!(!drafting(s(6), true));
+        assert!(drafting(s(60), false));
+        assert!(!drafting(s(120), false));
     }
 
     #[test]

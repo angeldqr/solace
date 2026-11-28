@@ -46,7 +46,7 @@ export function HandoffMenu(props: { pane: PaneId; agent: string; urgent: boolea
                     .agentHandoff(props.pane, id)
                     .then((r) => {
                       // The note can take minutes; the user may be elsewhere by then.
-                      if (current().pane === props.pane) api.paneFocus(r.pane);
+                      if (current().pane === props.pane) void api.paneFocus(r.pane);
                     })
                     .catch((e) => setError(String(e)));
                 }}
