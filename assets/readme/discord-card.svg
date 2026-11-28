@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="460" height="156" viewBox="0 0 460 156"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Discord Rich Presence card for Solace</title>
+  <desc id="desc">Discord activity card showing Playing Solace, Programando con Claude Code, with no folder or project names exposed.</desc>
+
+  <rect width="460" height="156" rx="14" fill="#181825"/>
+  <rect x="1" y="1" width="458" height="154" rx="13" fill="none" stroke="#313244" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="20" y="32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#a6adc8" letter-spacing="0.8">JUGANDO A UN JUEGO</text>
+
+  <!-- App Icon -->
+  <g transform="translate(20 48)">
+    <rect width="84" height="84" rx="16" fill="#1e1e2e" stroke="#45475a" stroke-width="1.5"/>
+    <text x="22" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="34" font-weight="800" fill="#585b70" letter-spacing="-1">SL</text>
+    <text x="20" y="55" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="34" font-weight="800" fill="#cdd6f4" letter-spacing="-1">SL</text>
+    <!-- Small agent badge -->
+    <circle cx="76" cy="76" r="14" fill="#181825"/>
+    <circle cx="76" cy="76" r="10" fill="#cba6f7"/>
+  </g>
+
+  <!-- Activity Text -->
+  <g transform="translate(124 68)">
+    <text x="0" y="0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="700" fill="#cdd6f4">Solace</text>
+    <text x="0" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="16" fill="#bac2de">Programando con Claude Code</text>
+    <text x="0" y="54" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#a6e3a1">● 00:42:18 transcurridos</text>
+  </g>
+</svg>
