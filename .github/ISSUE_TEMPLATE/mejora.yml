@@ -1,0 +1,28 @@
+name: Sugerir una mejora
+description: Propón una idea o cambio para Solace
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: ¿Qué problema quieres resolver?
+    validations:
+      required: true
+  - type: textarea
+    id: solucion
+    attributes:
+      label: ¿Cómo imaginas la solución?
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas que consideraste
+  - type: dropdown
+    id: impacto
+    attributes:
+      label: ¿Cuánto te afecta?
+      options:
+        - Es un detalle
+        - Me estorba a veces
+        - Me impide trabajar

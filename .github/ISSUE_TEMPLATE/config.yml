@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Solución de problemas
+    url: https://github.com/angeldqr/solace/blob/main/src/features/help/content/es/10-problemas.md
+    about: Consulta los problemas comunes o abre la guía completa con F1 dentro de Solace.

@@ -1,0 +1,72 @@
+name: Reportar un bug
+description: Algo no funciona como debería en Solace
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de publicar, quita claves de API, tokens, correos y rutas personales de los registros o las capturas.
+  - type: textarea
+    id: que-paso
+    attributes:
+      label: ¿Qué pasó?
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: |
+        1. Abrir…
+        2. Hacer clic en…
+        3. Ver el error
+    validations:
+      required: true
+  - type: textarea
+    id: esperaba
+    attributes:
+      label: ¿Qué esperabas que pasara?
+  - type: input
+    id: version
+    attributes:
+      label: Versión de Solace
+      description: Consulta Ajustes > Acerca de o el nombre del instalador. Si no la sabes, escribe «Desconocida».
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: sistema
+    attributes:
+      label: Sistema operativo
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: entorno
+    attributes:
+      label: Versión del sistema e instalador
+      placeholder: Windows 11 24H2, instalador .exe
+  - type: dropdown
+    id: agente
+    attributes:
+      label: Agente involucrado
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity CLI
+        - Kimi Code
+        - OpenCode
+        - Qwen Code
+        - GitHub Copilot CLI
+        - Cursor Agent
+        - Amp
+        - Otro
+        - Ninguno
+  - type: textarea
+    id: registros
+    attributes:
+      label: Registros o capturas
+      description: Puedes arrastrar capturas aquí. Los registros están en Ajustes > Acerca de > Abrir carpeta de registros.

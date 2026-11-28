@@ -1,172 +1,105 @@
-<p align="center">
-  <img src="assets/readme/hero.svg" alt="Solace: the terminal for working with several AI agents at once" width="100%">
-</p>
+<p align="center"><img src="public/solace.png" alt="SL monogram" width="96" height="96"></p>
+
+<h1 align="center">Solace</h1>
+
+<p align="center">A desktop terminal for working with multiple AI coding agents in one project.</p>
 
 <p align="center">
-  <a href="https://github.com/angeldqr/solace/releases/latest"><img alt="Última versión" src="https://img.shields.io/github/v/release/angeldqr/solace?style=for-the-badge&color=cba6f7&labelColor=1e1e2e"></a>
-  <a href="LICENSE"><img alt="Licencia Apache-2.0" src="https://img.shields.io/badge/licencia-Apache--2.0-89b4fa?style=for-the-badge&labelColor=1e1e2e"></a>
-  <img alt="Windows, macOS y Linux" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-a6e3a1?style=for-the-badge&labelColor=1e1e2e">
-  <a href="https://github.com/angeldqr/solace/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/angeldqr/solace/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=1e1e2e"></a>
-  <img alt="In development" src="https://img.shields.io/badge/status-in%20development-f9e2af?style=for-the-badge&labelColor=1e1e2e">
+  <a href="https://github.com/angeldqr/solace/releases/latest"><strong>Download Solace</strong></a>
+  · <a href="#installation">Installation</a>
+  · <a href="#solace-tasks">Solace Tasks</a>
+  · <a href="README.md">Español</a>
 </p>
 
-<p align="center">
-  <a href="README.md">Español</a> · <b>English</b>
-</p>
+Run agents in tabs or split panes. The sidebar shows which one is working, which needs your permission, and which has finished. For independent tasks, **Solace Tasks** gives each agent its own Git branch and leaves the merge up to you.
 
-<p align="center">
-  <img src="assets/readme/hero.gif" alt="Solace showing Claude Code working, Codex asking for permission and other agents in the sidebar" width="900">
-</p>
+<p align="center"><img src="assets/readme/appearance-rose-pine.png" alt="Solace appearance settings with Rosé Pine selected in dark mode" width="820"></p>
 
-Solace is a desktop terminal for AI coding agents. It groups your terminals by project, **knows what each agent is doing** (working, needs you, done, how full its context is, how much of your usage limits is left) and lets one agent **fan work out to others in parallel**, each in its own git branch.
+## Installation
 
-Works with Claude Code, Codex, Antigravity CLI, OpenCode, Kimi Code, Qwen Code, Copilot, Cursor Agent and Amp, on Windows, macOS (Apple Silicon) and Linux.
+Download the installer from the [latest release](https://github.com/angeldqr/solace/releases/latest).
 
-> [!NOTE]
-> Solace is under active development. It is used daily, but it can have bugs. If you find one, [tell us](#report-a-bug-or-suggest-something).
+| System | Installer |
+| --- | --- |
+| Windows 10/11 (x64) | `.exe` or `.msi` |
+| macOS 11 or later (Apple Silicon) | `.dmg` |
+| Linux (x86_64) | `.AppImage` or `.deb` |
 
-<p align="center">
-  <img src="assets/readme/shot-main.png" alt="Solace with three agents on a project: Claude Code working, Codex asking for permission and Antigravity done" width="900">
-</p>
+1. Click **+** next to **Spaces** and pick your project folder.
+2. Open a terminal or choose an installed agent from the arrow next to the tabs' **+** button. Install and configure the CLIs you want to use separately.
+3. In **Settings → Agents**, enable the integrations you use. Press **F1** anytime to open the built-in guide in English or Spanish.
 
-## Features
+Windows installers may trigger a SmartScreen warning; see the [signing status](docs/code-signing.md). The macOS app is not notarized; if Gatekeeper blocks it, see [Apple's guide to opening apps from unidentified developers](https://support.apple.com/en-us/102445). On Linux, the AppImage supports automatic updates; the `.deb` must be updated manually.
 
-- **Every agent's state at a glance.** The sidebar groups agents into *Needs you*, *Done*, *Working* and *Idle*, with a ring showing how much context each one has used. When an agent you are not looking at needs you, you get a notification and a sound.
-- **Many agents, one terminal.** Spaces per project, tabs and split panes. The **+** menu opens any agent in one click.
-- **Solace Tasks.** Your agent splits the work into N tasks and starts one agent per task, each with its own branch and folder. Tests, lint and typecheck run before a task counts as done, and you are warned early when two tasks touch the same files.
-- **Cross-review.** Agents can then review each other's branches: Codex reviews Claude's work and vice versa. Nothing is merged until you say so.
-- **Handoff between CLIs.** Running out of Claude? The ⇄ button hands the work to another agent in the same folder, with a note on where it stands.
-- **Usage and context.** Your Claude 5-hour and weekly limits, Codex's, today's tokens and each session's context.
-- **Files and changes.** A built-in viewer for Markdown, code and images; colored diffs and *Before / After* for images.
-- **No telemetry.** Solace sends no usage data. Its only own requests are update checks on GitHub (you can turn them off).
+[Screenshot of the built-in guide](assets/readme/getting-started.png) · [Troubleshooting](src/features/help/content/en/10-troubleshooting.md)
 
-<p align="center">
-  <img src="assets/readme/shot-cambios.png" alt="The changes panel showing a file diff in colors" width="900">
-</p>
+## The workspace
+
+- **Terminals grouped by project.** Each space remembers its folder, tabs, and splits. For Git projects, the sidebar also shows the current branch. Choose a shell, resize panes, and reach commands from the palette (`Ctrl+Shift+P`).
+- **Agent status and alerts.** The sidebar groups agents into **Working**, **Needs you**, **Done**, and **Idle**. Configure Windows notifications and sounds when an agent needs attention or finishes away from the active pane.
+- **Usage and context.** When the CLI provides the data, Solace shows how much context each session is using. The usage meter shows available Claude and Codex limits, reset times, and today's token counts. Select a session to jump to its pane.
+- **Handoff between agents.** Use **Continue in…** to open another CLI in the same folder with a note covering the goal, progress, and remaining work. The button is highlighted as certain usage or context limits approach.
+- **Files and Git changes.** Browse the project and open rendered Markdown, highlighted source code, and images. Review unified or split diffs, ignore whitespace changes, and compare before-and-after images.
+
+[See the Files panel with the Solace repository open](assets/readme/project-files.png)
 
 ## Solace Tasks
 
-Tell your agent, in your own words, something like:
+In a Git project with at least one commit, try asking your agent:
 
-> *"I have these 4 tasks: (1) fix the login redirect, (2) improve the error messages, (3) add tests to the date parser, (4) update the README. Split them in parallel with Solace."*
+> Run these two tasks in parallel with Solace: add tests for the date parser and update the installation guide. Use Codex for the tests and summarize what changed on each branch.
 
-Your agent starts one agent per task, and you watch them work in the sidebar:
+1. Each task opens its own pane, branch, and *worktree* (a separate working folder). Agents start at the last commit, so uncommitted changes are not included.
+2. The task board shows progress and verification results. Solace runs the checks it detects in the project or the commands you specify in `.solace/checks.toml`. If a check fails, the agent gets the error.
+3. If tasks edit the same files, Solace flags the overlap and suggests a merge order. You can ask for a second round so one agent reviews another's branch. **You decide what to merge.**
 
-<p align="center">
-  <img src="assets/readme/flow-tasks.svg" alt="A lead agent hands tasks to several agents, each with its own branch; Solace checks them and the agents review each other; you decide the merge" width="100%">
-</p>
+![Solace Tasks board showing two tasks for this README completed with passing checks.](assets/readme/task-board.png)
 
-<p align="center">
-  <img src="assets/readme/shot-tasks.png" alt="Four parallel tasks: two done with passing checks, one with failing checks and one running; two flagged for touching the same files" width="900">
-</p>
+The bundled [`solace` command](src/features/help/content/en/05-solace-command.md) opens panes, launches agents, and tracks batches. The [Tasks guide](src/features/help/content/en/06-tasks.md) shows how to select a CLI per task and when parallel work makes sense.
 
-The command behind it is used by your agent (or you) from any Solace terminal:
+## Agents and integrations
 
-```sh
-solace tasks start <<'EOF'
-[
-  {"title": "Fix the login redirect", "prompt": "In src/auth/login.ts the redirect ignores ?next=. Fix it and add a test."},
-  {"title": "Date parser tests", "prompt": "Add tests to src/date.ts.", "kind": "codex"}
-]
-EOF
-solace tasks wait
-```
+Solace can launch **Claude Code, Codex, Antigravity CLI, Kimi Code, OpenCode, Qwen Code, GitHub Copilot CLI, Cursor Agent, and Amp** when installed. Agent detection inside WSL on Windows is experimental.
 
-> [!TIP]
-> Press **F1** inside Solace for the full guide, with every command explained and example phrases to ask your agent for things.
-
-## Integrations
-
-One switch per CLI in *Settings > Agents*. With it, each agent tells Solace exactly what it is doing and learns to use the `solace` command:
-
-| CLI | How it reports to Solace | What you get |
-| --- | --- | --- |
-| Claude Code | Hooks and status line | Exact state, context, and your 5-hour and weekly limits |
-| Codex | Hooks | Exact state, including approval prompts |
-| Antigravity CLI | Status line | Exact state and context |
-| Kimi Code | Hooks | Exact state, including permissions |
-| OpenCode | Its screen | State and context read from the screen |
-
-Your configuration is respected: Solace adds only its own entries, keeps a backup before the first change and puts everything back when you switch the integration off.
-
-<p align="center">
-  <img src="assets/readme/shot-integraciones.png" alt="Agent settings with one switch per CLI" width="900">
-</p>
-
-<p align="center">
-  <img src="assets/readme/discord-card.svg" alt="Illustration of the Discord activity: Playing Solace, Programando con Claude Code" width="460">
-</p>
-
-The optional **Discord** activity shows which agent you use, for example *"Coding with Claude Code"*, and never folders or project names.
-
-## Personalization
-
-Thirteen theme families, each with its own terminal palette: Solace, Graphite, Grove, Ember, **Catppuccin**, **Rosé Pine**, Tokyo Night, Kanagawa, Everforest, Flexoki, GitHub, Nord and Dracula. Accent color, fonts (Inter and JetBrains Mono), custom CSS and a theme editor, or import one from VS Code.
-
-<p align="center">
-  <img src="assets/readme/shot-temas.png" alt="Appearance settings with the available themes" width="900">
-</p>
-
-## Install
-
-Download the installer from [GitHub Releases](https://github.com/angeldqr/solace/releases/latest):
-
-| System | File |
+| Agent | Integration data |
 | --- | --- |
-| Windows 10/11 | `.exe` or `.msi` |
-| macOS 11+ (Apple Silicon) | `.dmg` |
-| Linux (x86_64) | `.AppImage` or `.deb` |
+| Claude Code | Status through hooks; context and 5-hour and weekly limits through the status line. |
+| Codex | Status through hooks, including approval prompts. Run `/hooks` in Codex to approve them after enabling the integration. |
+| Antigravity CLI | Status and context through the status line. |
+| Kimi Code | Status and approval prompts through hooks. |
+| OpenCode | Status and context read from the screen; the integration installs the Solace skill. |
 
-First steps:
+Integrations add their own entries, back up the configuration before the first change, and install the skill that teaches agents to use `solace`. When direct signals aren't available, Solace estimates agent status from terminal activity.
 
-1. Open your project with **+** next to *Spaces*.
-2. Open an agent with the arrow next to the tabs' **+**.
-3. In *Settings > Agents*, turn on the integration for the CLIs you use.
+[See Settings → Agents](assets/readme/agent-integrations.png)
 
-> [!NOTE]
-> The macOS app is not notarized: the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/Solace.app`. On Linux only the AppImage updates itself. Windows installers are not signed yet ([details](docs/code-signing.md)).
+## Appearance and Discord
+
+Choose from 13 theme families, including **Catppuccin**, **Rosé Pine**, and **Tokyo Night**, with palettes for the interface and terminal. Follow the system theme or choose light or dark mode. Adjust the accent color, fonts, interface scale, contrast, glass opacity, and animation speed. You can import a VS Code theme, edit a theme, or apply custom CSS. The terminal has separate controls for its font, line spacing, and cursor.
+
+**Discord Rich Presence** shows which agent you're using, for example “Coding with Claude Code,” and how many agents are working. It requires Discord to be open and can be turned off in [Settings → General → Discord](assets/readme/discord-settings.png). Project names and folder paths aren't shown.
+
+Solace does not collect usage telemetry. You can turn off automatic GitHub update checks in **Settings → General** or check manually in **About**. The agents you run follow their own privacy policies.
+
+## Report a bug or suggest an improvement
+
+**Solace is under active development.** If you find a bug or have an idea, search [GitHub Issues](https://github.com/angeldqr/solace/issues) and [open an issue](https://github.com/angeldqr/solace/issues/new/choose) if there isn't one yet. The forms are in Spanish; reports in English are welcome. You don't need a pull request to send feedback.
+
+For a bug, include your Solace version, operating system, affected CLI, and reproduction steps. Find logs in **Settings → About → Open log folder**. Remove keys, tokens, email addresses, and personal paths before attaching them. For code contributions, open your pull request against `develop`.
 
 <details>
-<summary><b>Build from source</b></summary>
+<summary>Build from source</summary>
 
-Requirements: Rust (stable, pinned in `rust-toolchain.toml`; MSVC on Windows), Node 24+, pnpm 10 and the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
+You'll need Node.js 24+, pnpm 10, Rust (as pinned in `rust-toolchain.toml`), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
 
 ```sh
-pnpm install
-pnpm tauri dev      # run the app
-pnpm tauri build    # build installers
-pnpm test           # frontend tests
-cargo test --workspace
-pnpm lint
+pnpm install --frozen-lockfile
+pnpm tauri dev
+pnpm tauri build --no-bundle
 ```
 
-The code is split into `crates/solace-core` (domain), `crates/solace-infra`, `crates/solace-cli` (the `solace` command), `src-tauri` (the desktop shell) and `src` (the React UI).
+For frontend checks, run `pnpm lint` and `pnpm test`. For Rust tests, first run `pnpm build` and `node scripts/build-cli.mjs`, then `cargo test --locked --workspace`. See the [release workflow](.github/workflows/release.yml) for installer packaging.
 
 </details>
 
-## Project status
-
-> [!IMPORTANT]
-> **Solace is in development.** New versions ship often and some things are still rough. The integrations with each CLI are tested, but those CLIs update often and one may stop working. Your feedback is what helps most.
-
-Release notes are in [CHANGELOG.md](CHANGELOG.md) (in Spanish).
-
-## Report a bug or suggest something
-
-Something broken, or a better idea? Tell us with a GitHub form (a GitHub account is needed; the forms are in Spanish, English is welcome too):
-
-<p align="center">
-  <a href="https://github.com/angeldqr/solace/issues/new?template=bug.yml"><img alt="Report a bug" src="https://img.shields.io/badge/Report%20a%20bug-f38ba8?style=for-the-badge&labelColor=1e1e2e"></a>
-  <a href="https://github.com/angeldqr/solace/issues/new?template=mejora.yml"><img alt="Suggest an improvement" src="https://img.shields.io/badge/Suggest%20an%20improvement-a6e3a1?style=for-the-badge&labelColor=1e1e2e"></a>
-</p>
-
-- Check the [issues](https://github.com/angeldqr/solace/issues) first in case it already exists.
-- Include your Solace version (*Settings > About*), your system and the steps to reproduce it. Logs are in *Settings > About > Open log folder*.
-- **Do not paste** keys, tokens, emails or personal paths in a public issue.
-- Want to propose a code change? Open a *pull request* against `develop`.
-
-## Privacy and license
-
-Solace has no telemetry. Its only own network requests are update checks and downloads from GitHub Releases (can be turned off in *Settings > About*). Discord Rich Presence talks to Discord only while Discord is open. Agents you run follow their own privacy policies.
-
-Licensed under [Apache-2.0](LICENSE).
+[Changelog (Spanish)](CHANGELOG.md) · [Apache-2.0 license](LICENSE)
