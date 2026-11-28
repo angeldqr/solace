@@ -174,16 +174,24 @@ pub fn view(state: &AppState) -> UsageView {
 /// How full a provider's fullest limit is, ignoring windows that have already reset. `None`
 /// when nothing is known (and always for agents whose usage Solace doesn't read).
 pub fn used_percent(state: &AppState, kind: &str) -> Option<f64> {
-    let now = now_secs();
-    state
-        .usage
-        .providers
-        .get(kind)?
-        .limits
-        .iter()
-        .filter(|l| l.resets_at.is_none_or(|at| at > now))
-        .map(|l| l.used_percent)
-        .reduce(f64::max)
+    fullest(&state.usage.providers.get(kind)?.limits, now_secs())
+}
+
+/// Windows with a length all apply, so the fullest counts. Labelled buckets (Antigravity's model
+/// families) are alternatives: the CLI still has room while one of them does.
+fn fullest(limits: &[Limit], now: u64) -> Option<f64> {
+    let fresh = || {
+        limits
+            .iter()
+            .filter(|l| l.resets_at.is_none_or(|at| at > now))
+    };
+    let (labelled, plain): (Vec<_>, Vec<_>) = fresh().partition(|l| l.label.is_some());
+    let least = labelled.iter().map(|l| l.used_percent).reduce(f64::min);
+    let most = plain.iter().map(|l| l.used_percent).reduce(f64::max);
+    match (least, most) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 #[tauri::command]
@@ -256,24 +264,32 @@ pub fn report(app: &AppHandle, pane: Option<PaneId>, agent: &str, status: &Value
     }
 }
 
-/// Agents with a server-side meter that run in some pane, and whose integration is on.
-fn networked_agents(app: &AppHandle) -> Vec<&'static str> {
+/// Agents with a server-side meter that run in some pane, and whose integration is on, each with
+/// the shell pids of the panes running it.
+fn networked_agents(app: &AppHandle) -> Vec<(&'static str, Vec<u32>)> {
     let Ok(home) = crate::settings::home() else {
         return Vec::new();
     };
-    let mut kinds: Vec<&'static str> = {
+    let mut kinds: Vec<(&'static str, Vec<u32>)> = Vec::new();
+    {
         let state = app.state::<Shared>();
         let state = state.lock().unwrap();
-        state
-            .agents
-            .keys()
-            .filter_map(|&pane| Some(crate::agents::agent_in(&state, pane)?.0))
-            .filter(|a| ["kimi", "opencode"].contains(a))
-            .collect()
-    };
+        for &pane in state.agents.keys() {
+            let Some((agent, _)) = crate::agents::agent_in(&state, pane) else {
+                continue;
+            };
+            if !["kimi", "opencode"].contains(&agent) {
+                continue;
+            }
+            let pid = state.ptys.get(&pane).and_then(|p| p.pid());
+            match kinds.iter_mut().find(|(a, _)| *a == agent) {
+                Some((_, pids)) => pids.extend(pid),
+                None => kinds.push((agent, pid.into_iter().collect())),
+            }
+        }
+    }
     kinds.sort_unstable();
-    kinds.dedup();
-    kinds.retain(|a| solace_infra::integrations::installed(a, &home));
+    kinds.retain(|(a, _)| solace_infra::integrations::installed(a, &home));
     kinds
 }
 
@@ -282,22 +298,28 @@ fn read_json(path: PathBuf) -> Option<Value> {
 }
 
 /// The sign-in Kimi Code saved. Skipped when the token is about to expire (the CLI refreshes it on
-/// next use) or when an env override points the CLI elsewhere, so the token never goes to a host
-/// it was not issued for.
-fn kimi_token() -> Option<String> {
-    let overridden = [
+/// next use) or when an override (env of Solace or of a pane running Kimi, or config.toml) may
+/// point the CLI elsewhere, so the token never goes to a host it was not issued for.
+fn kimi_token(panes: &[u32]) -> Option<String> {
+    const KEYS: [&str; 3] = [
         "KIMI_CODE_BASE_URL",
         "KIMI_CODE_OAUTH_HOST",
         "KIMI_OAUTH_HOST",
-    ]
-    .iter()
-    .any(|k| std::env::var_os(k).is_some());
-    if overridden {
+    ];
+    if KEYS.iter().any(|k| std::env::var_os(k).is_some())
+        || panes
+            .iter()
+            .any(|&pid| solace_infra::processes::tree_has_env(pid, &KEYS))
+    {
         return None;
     }
-    // shortcut: an `oauth_host` in config.toml is not checked, upgrade if Kimi users report 401s.
-    let creds =
-        read_json(home_dir("KIMI_CODE_HOME", ".kimi-code")?.join("credentials/kimi-code.json"))?;
+    let dir = home_dir("KIMI_CODE_HOME", ".kimi-code")?;
+    if std::fs::read_to_string(dir.join("config.toml"))
+        .is_ok_and(|t| t.contains("oauth_host") || t.contains("base_url"))
+    {
+        return None;
+    }
+    let creds = read_json(dir.join("credentials/kimi-code.json"))?;
     let expires = creds.get("expires_at")?.as_f64()? as u64;
     let token = creds.get("access_token")?.as_str()?;
     (expires > now_secs() + 5 && !token.is_empty()).then(|| token.to_string())
@@ -336,11 +358,11 @@ fn fetch(url: &str, token: &str) -> Option<Value> {
     })
 }
 
-fn fetch_limits(agent: &str) -> Option<Vec<Limit>> {
+fn fetch_limits(agent: &str, panes: &[u32]) -> Option<Vec<Limit>> {
     match agent {
         "kimi" => parse_kimi_usages(&fetch(
             "https://api.kimi.com/coding/v1/usages",
-            &kimi_token()?,
+            &kimi_token(panes)?,
         )?),
         "opencode" => parse_opencode_go(&fetch(
             "https://opencode.ai/zen/go/v1/usage",
@@ -409,12 +431,12 @@ pub fn watch(app: AppHandle) {
                     .collect(),
             });
         }
-        for agent in networked_agents(&app) {
+        for (agent, panes) in networked_agents(&app) {
             if asked.get(agent).is_some_and(|t| t.elapsed() < NET_EVERY) {
                 continue;
             }
             asked.insert(agent, std::time::Instant::now());
-            if let Some(limits) = fetch_limits(agent) {
+            if let Some(limits) = fetch_limits(agent, &panes) {
                 served.push((agent, limits));
             }
         }
@@ -450,5 +472,33 @@ pub fn watch(app: AppHandle) {
             }
         }
         thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limit(used_percent: f64, label: Option<&str>, resets_at: Option<u64>) -> Limit {
+        Limit {
+            window_minutes: 0,
+            used_percent,
+            resets_at,
+            label: label.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn one_full_bucket_does_not_fill_a_labelled_provider() {
+        let buckets = [limit(100.0, Some("a"), None), limit(30.0, Some("b"), None)];
+        assert_eq!(fullest(&buckets, 10), Some(30.0));
+        let mixed = [
+            limit(100.0, Some("a"), None),
+            limit(30.0, Some("b"), None),
+            limit(60.0, None, None),
+        ];
+        assert_eq!(fullest(&mixed, 10), Some(60.0));
+        let stale = [limit(90.0, None, Some(5)), limit(20.0, None, None)];
+        assert_eq!(fullest(&stale, 10), Some(20.0));
     }
 }

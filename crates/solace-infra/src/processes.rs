@@ -102,6 +102,30 @@ pub fn kill_tree(root: u32) -> Vec<u32> {
     pids
 }
 
+/// Whether `root` or anything below it has one of `keys` set in its environment.
+pub fn tree_has_env(root: u32, keys: &[&str]) -> bool {
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    let processes = system.processes();
+    let root = Pid::from_u32(root);
+    processes
+        .iter()
+        .filter(|&(&pid, _)| pid == root || depth_below(processes, pid, root).is_some())
+        .any(|(_, p)| {
+            p.environ().iter().any(|kv| {
+                let kv = kv.to_string_lossy();
+                kv.split_once('=')
+                    .is_some_and(|(k, _)| keys.iter().any(|w| w.eq_ignore_ascii_case(k)))
+            })
+        })
+}
+
 fn args(process: &Process) -> Vec<String> {
     process
         .cmd()
@@ -169,5 +193,34 @@ mod tests {
             assert!(Instant::now() < deadline, "still alive: {pids:?}");
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    #[test]
+    fn tree_has_env_sees_the_variables_of_a_process() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut child = cmd
+            .env("SOLACE_TEST_MARK", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let found = tree_has_env(child.id(), &["SOLACE_TEST_NOPE", "SOLACE_TEST_MARK"]);
+        let other = tree_has_env(child.id(), &["SOLACE_TEST_NOPE_9f3a"]);
+        kill_tree(child.id());
+        let _ = child.wait();
+        assert!(found);
+        assert!(!other);
     }
 }

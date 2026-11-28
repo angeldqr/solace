@@ -195,7 +195,12 @@ pub fn wake_lines(s: &mut AppState) -> Vec<(PaneId, String)> {
     let mut lines = Vec::new();
     for i in 0..s.batches.len() {
         let b = &s.batches[i];
-        if b.announced || !b.tasks.iter().all(|t| status_of(s, t).finished()) {
+        if !b.tasks.iter().all(|t| status_of(s, t).finished()) {
+            // A gone worker's agent restarted: the next finish is news again.
+            s.batches[i].announced = false;
+            continue;
+        }
+        if b.announced {
             continue;
         }
         let state = b.lead.and_then(|p| agent_in(s, p)).map(|(_, state)| state);
@@ -465,14 +470,33 @@ pub fn start(
     } else {
         crate::settings::home().ok()
     };
+    // One trust pass per CLI: Claude's config file can be megabytes.
+    let mut trust: Vec<Vec<(&'static str, String)>> = vec![Vec::new(); n];
+    if let (Some(home), Some(top)) = (&home, &top) {
+        let mut done: Vec<&str> = Vec::new();
+        for i in 0..n {
+            let kind = ctx.kinds[i].id.as_str();
+            if done.contains(&kind) {
+                continue;
+            }
+            done.push(kind);
+            let same: Vec<usize> = (i..n).filter(|&j| ctx.kinds[j].id == kind).collect();
+            let trees: Vec<&Path> = same
+                .iter()
+                .filter_map(|&j| worktrees[j].as_deref())
+                .collect();
+            let env = trust_worktree(kind, home, top, &trees);
+            for &j in same.iter().filter(|&&j| worktrees[j].is_some()) {
+                trust[j] = env.clone();
+            }
+        }
+    }
     let mut tasks: Vec<Task> = Vec::new();
     for i in 0..n {
         let id = format!("{}-{}", ctx.batch, i + 1);
         let place = worktrees[i].as_deref().unwrap_or(&folder);
         let mut env = vec![("SOLACE_TASK_ID", id.clone())];
-        if let (Some(home), Some(top), Some(tree)) = (&home, &top, &worktrees[i]) {
-            env.extend(trust_worktree(&ctx.kinds[i].id, home, top, tree));
-        }
+        env.extend(trust[i].iter().cloned());
         let opened = open_pane(app, Some(ctx.lead), None, Some(&id), Some(place), &env);
         let (pane, error) = match opened {
             Ok(pane) => (Some(pane), None),
@@ -822,7 +846,13 @@ pub fn wait(
         })
     });
     with_state(app, |s| {
-        if finished && let Some(b) = s.batches.iter_mut().find(|b| b.id == id) {
+        // Only the lead's own wait counts as the notice; a worker's `tasks list` must not eat it.
+        if finished
+            && let Some(b) = s
+                .batches
+                .iter_mut()
+                .find(|b| b.id == id && from.is_some() && b.lead == from)
+        {
             b.announced = true;
         }
         let batch = s
