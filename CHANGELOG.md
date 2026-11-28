@@ -19,6 +19,7 @@ Todas las versiones publicadas de Solace. Las notas completas de cada una están
 **Conocido**
 
 - Antigravity CLI a veces no recibe el primer encargo cuando lo abre otro agente o una tarea. Si su caja de texto queda vacía, reenvíalo con `solace agent prompt <nombre> "…"` o escríbelo en su pestaña.
+- Si tienes activo el servicio en segundo plano de OpenCode, la carpeta del worktree de una tarea de OpenCode puede quedar en uso hasta que ese servicio se cierre. «Limpiar» te lo avisa; la rama siempre se conserva.
 
 ## 1.1.0 — 2026-11-28
 
