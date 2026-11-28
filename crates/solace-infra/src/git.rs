@@ -454,6 +454,22 @@ pub fn remove_leftover(top: &Path, dir: &Path, delays: &[Duration]) -> Result<()
     Err(format!("could not delete {}: {last}", target.display()))
 }
 
+/// Whether a removal error means something still holds the folder. The OS wording is localized,
+/// so the numeric codes (32 sharing violation, 5 access denied) are matched too.
+pub fn is_locked(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    [
+        "failed to delete",
+        "permission denied",
+        "another process",
+        "not empty",
+        "os error 32",
+        "os error 5)",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+}
+
 /// `worktree_remove` for Windows, where a worktree whose processes are still exiting cannot be
 /// deleted yet: it retries with backoff, and when git has let go of the worktree but left its
 /// folder, deletes the folder itself (see `remove_leftover`). Uncommitted changes without
@@ -468,16 +484,7 @@ pub fn worktree_remove_retrying(
     let mut result = worktree_remove(top, rel_dir, force, wsl);
     for delay in REMOVE_BACKOFF {
         let Err(err) = &result else { break };
-        let lower = err.to_lowercase();
-        let locked = [
-            "failed to delete",
-            "permission denied",
-            "another process",
-            "not empty",
-        ]
-        .iter()
-        .any(|m| lower.contains(m));
-        if !locked || matches!(worktree_registered(top, &dir, wsl), Ok(false)) {
+        if !is_locked(err) || matches!(worktree_registered(top, &dir, wsl), Ok(false)) {
             break;
         }
         std::thread::sleep(delay);
@@ -711,6 +718,17 @@ fn parse_numstat(numstat: &str) -> Vec<(String, Counts)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_errors_are_told_by_code_too() {
+        assert!(is_locked(
+            "could not delete x: Used by another process. (os error 32)"
+        ));
+        assert!(is_locked(
+            "could not delete x: Acceso denegado. (os error 5)"
+        ));
+        assert!(!is_locked("contains modified or untracked files"));
+    }
 
     #[test]
     fn parses_porcelain_status_and_numstat() {

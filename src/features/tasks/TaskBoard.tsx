@@ -42,7 +42,19 @@ function BatchGroup({ batch }: { batch: BatchView }) {
     if (!armed) return setArmed(true);
     setArmed(false);
     setError(null);
-    api.tasksClean(batch.id).catch((err) => setError(String(err)));
+    api
+      .tasksClean(batch.id)
+      .catch((err) =>
+        setError(
+          Array.isArray(err)
+            ? err
+                .map((f: { task: string; error: string; busy: boolean }) =>
+                  f.busy ? t("tasksCleanBusy", { task: f.task }) : `${f.task}: ${f.error}`,
+                )
+                .join("\n")
+            : String(err),
+        ),
+      );
   };
 
   return (

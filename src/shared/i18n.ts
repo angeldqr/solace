@@ -276,6 +276,8 @@ const en = {
   tasksCleanUp: "Clean up",
   tasksConfirmCleanUp: "Remove worktrees?",
   tasksCleanUpHint: "Closes the panes and removes the worktrees. The branches are kept.",
+  tasksCleanBusy:
+    "Something still uses the files of {task} (an editor, terminal or dev server open there?). Close it and clean up again.",
   taskFailed: "Failed",
   taskClosed: "Closed before finishing",
   taskShowSummary: "Show summary",
@@ -566,6 +568,8 @@ const es: Messages = {
   tasksCleanUp: "Limpiar",
   tasksConfirmCleanUp: "¿Eliminar worktrees?",
   tasksCleanUpHint: "Cierra los paneles y elimina los worktrees. Las ramas se conservan.",
+  tasksCleanBusy:
+    "Algo sigue usando los archivos de {task} (¿un editor, una terminal o un servidor abierto ahí?). Ciérralo y vuelve a limpiar.",
   taskFailed: "Falló",
   taskClosed: "Cerrada antes de terminar",
   taskShowSummary: "Mostrar resumen",

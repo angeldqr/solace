@@ -111,7 +111,7 @@ export const api = {
   presenceUpdate: (activity: PresenceActivity | null) => invoke("presence_update", { activity }),
   shellSet: (path: string | null) => invoke("shell_set", { path }),
   tasksGet: () => invoke<BatchView[]>("tasks_get"),
-  /** Rejects with git's reason when a worktree still holds uncommitted work. */
+  /** Rejects with a message, or with the worktrees that could not be removed. */
   tasksClean: (batch: string) => invoke("tasks_clean", { batch }),
 };
 

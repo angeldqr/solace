@@ -224,26 +224,11 @@ pub fn tasks_get(state: State<Shared>) -> Vec<BatchView> {
 /// The "Clean up" button: closes the batch's panes and removes its worktrees, which git refuses
 /// to do for one with uncommitted work.
 #[tauri::command(async)]
-pub fn tasks_clean(app: AppHandle, batch: String) -> Result<()> {
-    let reply = clean(&app, &batch, false, None)?;
-    let failed: Vec<String> = reply["failed"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .map(|f| {
-                    format!(
-                        "{}: {}",
-                        f["task"].as_str().unwrap_or_default(),
-                        f["error"].as_str().unwrap_or_default()
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(failed.join("\n"))
+pub fn tasks_clean(app: AppHandle, batch: String) -> std::result::Result<(), Value> {
+    let reply = clean(&app, &batch, false, None).map_err(Value::String)?;
+    match reply["failed"].as_array() {
+        Some(failed) if !failed.is_empty() => Err(Value::Array(failed.clone())),
+        _ => Ok(()),
     }
 }
 
@@ -889,23 +874,29 @@ pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) ->
             }
         }
     }
-    let pids: Vec<u32> = with_state(app, |s| {
+    let shells: Vec<u32> = with_state(app, |s| {
         panes.iter().filter_map(|p| s.ptys.get(p)?.pid()).collect()
     });
+    // Before the panes close: a killed shell leaves its children (node, ...) holding the worktree
+    // as their cwd, and they can no longer be traced to the pane. shortcut: processes left by a
+    // worker pane the user closed earlier can't be traced, so they can still block this.
+    let pids: Vec<u32> = shells
+        .into_iter()
+        .flat_map(solace_infra::processes::kill_tree)
+        .collect();
     for pane in panes {
         close(app, pane);
     }
     // Windows won't delete a folder while a process still holds it.
-    wait_until(EXIT_WITHIN, || {
-        pids.iter()
-            .all(|pid| !solace_infra::system::process_alive(*pid))
-    });
+    wait_until(EXIT_WITHIN, || !solace_infra::system::any_alive(&pids));
     let (mut removed, mut failed) = (Vec::new(), Vec::new());
     for (id, _, rel) in items {
         match (&top, rel) {
             (Some(top), Some(rel)) => match git::worktree_remove_retrying(top, &rel, force, wsl) {
                 Ok(()) => removed.push(id),
-                Err(err) => failed.push(json!({ "task": id, "error": err })),
+                Err(err) => {
+                    failed.push(json!({ "task": id, "busy": git::is_locked(&err), "error": err }))
+                }
             },
             _ => removed.push(id),
         }

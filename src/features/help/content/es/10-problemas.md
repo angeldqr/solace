@@ -10,7 +10,7 @@
 
 **"Fallaron las comprobaciones".** El agente recibió el error y debería corregirlo. Si las comprobaciones de tu proyecto no aplican, ajústalas en `.solace/checks.toml`.
 
-**No se puede limpiar un lote.** Solace se niega mientras alguna tarea sigue trabajando o tiene cambios sin commit, para no perder trabajo. Las ramas siempre se conservan.
+**No se puede limpiar un lote.** Solace se niega mientras alguna tarea sigue trabajando o tiene cambios sin commit, para no perder trabajo. Las ramas siempre se conservan. Si dice que algo sigue usando los archivos de una tarea, cierra el editor, la terminal o el servidor que tengas abierto en esa carpeta y vuelve a limpiar.
 
 **Discord no muestra nada.** Discord debe estar abierto y la opción activa en _Ajustes > General_. Ahí mismo ves si Solace está conectado.
 

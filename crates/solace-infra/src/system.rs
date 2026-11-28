@@ -1,16 +1,16 @@
-/// Whether a process with this id still exists.
-pub fn process_alive(pid: u32) -> bool {
+/// Whether any of these processes still exists.
+pub fn any_alive(pids: &[u32]) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let pid = Pid::from_u32(pid);
+    let pids: Vec<Pid> = pids.iter().map(|&p| Pid::from_u32(p)).collect();
     let Ok(mut system) = System::new() else {
         return false;
     };
     system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
+        ProcessesToUpdate::Some(&pids),
         true,
         ProcessRefreshKind::nothing(),
     );
-    system.process(pid).is_some()
+    pids.iter().any(|&pid| system.process(pid).is_some())
 }
 
 /// Whether `command` is an installed program (found on PATH).

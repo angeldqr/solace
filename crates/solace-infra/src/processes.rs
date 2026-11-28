@@ -70,6 +70,38 @@ impl Processes {
     }
 }
 
+/// Kills `root` and everything below it, from one snapshot (once the shell is gone its
+/// children can no longer be traced to it). Returns the pids that were in the snapshot.
+pub fn kill_tree(root: u32) -> Vec<u32> {
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let processes = system.processes();
+    let root_pid = Pid::from_u32(root);
+    let pids: Vec<u32> = processes
+        .keys()
+        .filter(|&&pid| pid == root_pid || depth_below(processes, pid, root_pid).is_some())
+        .map(|pid| pid.as_u32())
+        .collect();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &root.to_string()])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
+    #[cfg(unix)]
+    for &pid in &pids {
+        // SAFETY: kill(2) on a pid from the snapshot; no memory is touched.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
+    pids
+}
+
 fn args(process: &Process) -> Vec<String> {
     process
         .cmd()
@@ -97,4 +129,45 @@ fn depth_below(processes: &HashMap<Pid, Process>, mut pid: Pid, root: Pid) -> Op
         pid = parent_pid;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn kill_tree_takes_the_children_down_too() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args([
+                "/C",
+                "ping -n 30 127.0.0.1 >NUL & ping -n 30 127.0.0.1 >NUL",
+            ]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 30 & sleep 30"]);
+            c
+        };
+        let mut child = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Let the shell start its children.
+        std::thread::sleep(Duration::from_millis(1500));
+        let pids = kill_tree(child.id());
+        let _ = child.wait();
+        assert!(pids.len() >= 2, "snapshot was {pids:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::system::any_alive(&pids) {
+            assert!(Instant::now() < deadline, "still alive: {pids:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }

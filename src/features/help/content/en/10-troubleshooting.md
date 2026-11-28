@@ -10,7 +10,7 @@
 
 **"Checks failed".** The agent got the error and should fix it. If your project's checks don't apply, adjust them in `.solace/checks.toml`.
 
-**A batch won't clean up.** Solace refuses while a task is still running or has uncommitted changes, so no work is lost. Branches are always kept.
+**A batch won't clean up.** Solace refuses while a task is still running or has uncommitted changes, so no work is lost. Branches are always kept. If it says something still uses a task's files, close the editor, terminal or dev server open in that folder and clean up again.
 
 **Discord shows nothing.** Discord must be open, with the option on in _Settings > General_. The same place tells you whether Solace is connected.
 
