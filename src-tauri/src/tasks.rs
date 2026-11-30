@@ -537,10 +537,11 @@ pub fn start(
         })).collect::<Vec<_>>(),
     });
     let top_text = top.as_deref().map(shown);
-    let prompts: Vec<(String, Option<PaneId>, String)> = tasks
+    let prompts: Vec<(String, Option<PaneId>, PathBuf, String)> = tasks
         .iter()
         .zip(&specs)
         .map(|(t, spec)| {
+            let place = t.worktree.clone().unwrap_or_else(|| folder.clone());
             let folder = t.worktree.as_deref().map(shown);
             let tree = match (&t.branch, &folder, &top_text) {
                 (Some(branch), Some(folder), Some(top)) => Some(Tree {
@@ -550,7 +551,12 @@ pub fn start(
                 }),
                 _ => None,
             };
-            (t.id.clone(), t.pane, worker_prompt(&t.id, spec, tree))
+            (
+                t.id.clone(),
+                t.pane,
+                place,
+                worker_prompt(&t.id, spec, tree),
+            )
         })
         .collect();
     with_state(app, |s| {
@@ -568,7 +574,7 @@ pub fn start(
     });
 
     // Each worker starts on its own thread: a folder-trust dialog in one must not hold up the rest.
-    for ((id, pane, prompt), def) in prompts.into_iter().zip(ctx.kinds) {
+    for ((id, pane, place, prompt), def) in prompts.into_iter().zip(ctx.kinds) {
         let Some(pane) = pane else { continue };
         let app = app.clone();
         thread::spawn(move || {
@@ -580,7 +586,7 @@ pub fn start(
                     .flat_map(|b| &b.tasks)
                     .any(|t| t.id == id && t.pane == Some(pane) && t.status == TaskStatus::Starting)
             };
-            let outcome = launch(&app, pane, def, &prompt, READY_WITHIN, true, &live);
+            let outcome = launch(&app, pane, def, &place, &prompt, READY_WITHIN, true, &live);
             // A pane the user closed meanwhile leaves the task reading as closed, not failed.
             if matches!(outcome, Ok(Launched::Gone))
                 || with_state(&app, |s| s.session.pane_root(pane).is_none())

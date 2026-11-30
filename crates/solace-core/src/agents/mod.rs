@@ -25,6 +25,10 @@ pub struct AgentDef {
     executables: Vec<String>,
     #[serde(default)]
     packages: Vec<String>,
+    /// How the CLI takes a first prompt on its command line: "" is a positional argument, a flag
+    /// such as "--prompt-interactive" precedes it, none means the prompt is typed after start.
+    #[serde(default)]
+    pub prompt_arg: Option<String>,
     #[serde(default, rename = "rule")]
     rules: Vec<Rule>,
     /// Where the agent prints how full its context is, for agents with no better source.
@@ -160,6 +164,21 @@ impl AgentDef {
         self.executables.first().map(String::as_str)
     }
 
+    /// The command line that starts this agent already holding `prompt`, for CLIs that take one.
+    /// Only plain text is allowed through (it is typed into whatever shell the pane runs), so a
+    /// prompt with quotes, `$`, `%` or non-ASCII gets None and the caller types it instead.
+    pub fn command_with_prompt(&self, prompt: &str) -> Option<String> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || " ._/-".contains(c);
+        if prompt.is_empty() || !prompt.chars().all(plain) {
+            return None;
+        }
+        let command = self.command()?;
+        Some(match self.prompt_arg.as_deref()? {
+            "" => format!("{command} \"{prompt}\""),
+            flag => format!("{command} {flag} \"{prompt}\""),
+        })
+    }
+
     /// How full the context is according to the screen footer; `None` without a rule or a match.
     pub fn context_from_screen(&self, rows: &[String]) -> Option<ScreenContext> {
         let rule = self.context.as_ref()?;
@@ -260,6 +279,23 @@ mod tests {
 
     fn agent(id: &str) -> &'static AgentDef {
         catalog().iter().find(|a| a.id == id).unwrap()
+    }
+
+    #[test]
+    fn launch_prompts_ride_the_command_line_only_as_plain_text() {
+        let ask = "Read the file .solace/brief-12.md and follow its instructions.";
+        assert_eq!(
+            agent("claude").command_with_prompt(ask).unwrap(),
+            format!("claude \"{ask}\"")
+        );
+        assert_eq!(
+            agent("antigravity").command_with_prompt(ask).unwrap(),
+            format!("agy --prompt-interactive \"{ask}\"")
+        );
+        assert_eq!(agent("kimi").command_with_prompt(ask), None);
+        for bad in ["a\"b", "$x", "100%", "é", ""] {
+            assert_eq!(agent("claude").command_with_prompt(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

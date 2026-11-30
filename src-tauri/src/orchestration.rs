@@ -457,7 +457,18 @@ fn start_agent(
         start_command(app, pane, def, &|_| true)?;
         return Ok(reply);
     };
-    match launch(app, pane, def, &text, AGENT_READY_WITHIN, false, &|_| true)? {
+    let root = with_state(app, |s| s.session.pane_root(pane).map(Path::to_path_buf))
+        .ok_or("unknown pane")?;
+    match launch(
+        app,
+        pane,
+        def,
+        &root,
+        &text,
+        AGENT_READY_WITHIN,
+        false,
+        &|_| true,
+    )? {
         Launched::Sent => {}
         Launched::Blocked => {
             reply["warning"] = json!(
@@ -482,6 +493,16 @@ pub(crate) fn start_command(
     let command = def
         .command()
         .ok_or("this agent has no command to start it")?;
+    run_in_shell(app, pane, command, live)
+}
+
+/// Types `line` into the pane's shell once it has shown its prompt.
+fn run_in_shell(
+    app: &AppHandle,
+    pane: PaneId,
+    line: &str,
+    live: &dyn Fn(&AppState) -> bool,
+) -> Result<()> {
     let mut seen_output = false;
     wait_until(SHELL_READY_WITHIN, || {
         let busy = !quiet(app, pane);
@@ -492,7 +513,20 @@ pub(crate) fn start_command(
     if !with_state(app, |s| s.session.pane_root(pane).is_some() && live(s)) {
         return Ok(());
     }
-    type_text(app, pane, command, true, false)
+    type_text(app, pane, line, true, false)
+}
+
+/// The command line that starts `def` already holding `prompt`: the prompt goes to a file in
+/// the folder and the line only names it, so no prompt text reaches the user's shell. None
+/// when the CLI takes no prompt argument or the file can't be written (the caller types it).
+fn brief_command(def: &AgentDef, dir: &Path, pane: PaneId, prompt: &str) -> Option<String> {
+    def.prompt_arg.as_ref()?;
+    let file = format!("brief-{}.md", pane.0);
+    let solace = solace_infra::git::solace_dir(dir).ok()?;
+    std::fs::write(solace.join(&file), prompt).ok()?;
+    def.command_with_prompt(&format!(
+        "Read the file .solace/{file} and follow its instructions."
+    ))
 }
 
 /// How `launch` ended.
@@ -505,21 +539,40 @@ pub(crate) enum Launched {
     Gone,
 }
 
-/// Starts `def` in the pane and sends it `prompt` once it is ready. Ready means recognized,
+/// Starts `def` in the pane with `prompt`. A CLI that takes a prompt argument gets it on its own
+/// command line (see `brief_command`), so it holds the prompt even through a folder-trust dialog.
+/// For the others the prompt is sent once the agent is ready. Ready means recognized,
 /// done drawing and idle, judged by a screen rule (Claude's title) or, for agents without one,
 /// by output after detection. A tracker that has seen nothing yet also reads idle, and typeahead
 /// landing on a startup dialog (folder trust) would answer it. With `wait_out_blocked` a dialog
 /// is waited out (up to `within`) and the prompt goes once the user has answered it. `live`
 /// says whether the caller still wants the launch; once it turns false nothing more is typed.
+#[allow(clippy::too_many_arguments)] // shortcut: one more parameter than clippy likes, group them if another is added
 pub(crate) fn launch(
     app: &AppHandle,
     pane: PaneId,
     def: &AgentDef,
+    dir: &Path,
     prompt: &str,
     within: Duration,
     wait_out_blocked: bool,
     live: &dyn Fn(&AppState) -> bool,
 ) -> Result<Launched> {
+    if let Some(line) = brief_command(def, dir, pane, prompt) {
+        run_in_shell(app, pane, &line, live)?;
+        let mut gone = false;
+        let seen = wait_until(within, || {
+            gone = with_state(app, |s| s.session.pane_root(pane).is_none() || !live(s));
+            gone || with_state(app, |s| agent_in(s, pane)).is_some_and(|(id, _)| id == def.id)
+        });
+        return Ok(if gone {
+            Launched::Gone
+        } else if seen {
+            Launched::Sent
+        } else {
+            Launched::TimedOut
+        });
+    }
     start_command(app, pane, def, live)?;
     let (mut detected, mut drew, mut blocked, mut gone) = (false, false, false, false);
     let mut detected_at: Option<Instant> = None;
@@ -654,6 +707,7 @@ pub(crate) fn handoff(app: &AppHandle, pane: PaneId, to: &str) -> Result {
             &app2,
             next,
             def,
+            &root,
             &prompt,
             AGENT_READY_WITHIN * 10,
             true,

@@ -13,6 +13,7 @@ id = "claude"
 name = "Claude Code"
 executables = ["claude"]
 packages = ["@anthropic-ai/claude-code"]
+prompt_arg = ""
 
 [[agent.rule]]
 state = "working"
@@ -46,6 +47,7 @@ id = "codex"
 name = "Codex"
 executables = ["codex"]
 packages = ["@openai/codex"]
+prompt_arg = ""
 
 [agent.context]
 region = "bottom:6"
@@ -81,6 +83,7 @@ id = "antigravity"
 name = "Antigravity CLI"
 executables = ["agy"]
 packages = []
+prompt_arg = "--prompt-interactive"
 
 # TODO: no `agent.context` yet; find where Antigravity prints its context use.
 
@@ -111,6 +114,7 @@ state = "working"
 region = "bottom:15"
 regex = '(?i)esc to cancel'
 
+# Kimi's --prompt is headless, so its prompt is typed after start.
 [[agent]]
 id = "kimi"
 name = "Kimi Code"
@@ -132,6 +136,7 @@ id = "opencode"
 name = "OpenCode"
 executables = ["opencode"]
 packages = ["opencode-ai"]
+prompt_arg = "--prompt"
 
 [agent.context]
 region = "bottom:6"
@@ -152,11 +157,13 @@ id = "copilot"
 name = "GitHub Copilot"
 executables = ["copilot"]
 packages = ["@github/copilot"]
+prompt_arg = "-i"
 
 [[agent]]
 id = "cursor"
 name = "Cursor Agent"
 executables = ["cursor-agent"]
+prompt_arg = ""
 
 [[agent]]
 id = "amp"
