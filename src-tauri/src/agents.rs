@@ -132,11 +132,17 @@ pub fn watch(app: AppHandle) {
         if crate::tasks::observe(&mut state) {
             let _ = app.emit("tasks", crate::tasks::views(&state));
         }
-        let wakes = crate::tasks::wake_lines(&mut state);
+        let wakes = crate::tasks::wakes(&mut state);
+        if wakes.changed {
+            let _ = app.emit("tasks", crate::tasks::views(&state));
+        }
         let (enabled, locale) = (state.settings.notifications, state.locale.clone());
         drop(state);
-        for (pane, line) in wakes {
+        for (pane, line) in wakes.typed {
             let _ = crate::orchestration::submit(&app, pane, &line);
+        }
+        for (batch, line) in wakes.orphaned {
+            notify_lead_gone(&app, &batch, &line, &locale, enabled);
         }
         if !notices.is_empty() {
             deliver(&app, notices, &locale, enabled);
@@ -144,6 +150,19 @@ pub fn watch(app: AppHandle) {
         tick = tick.wrapping_add(1);
         thread::sleep(TICK);
     }
+}
+
+/// A toast when news for a lead had nowhere to go because its agent is gone.
+fn notify_lead_gone(app: &AppHandle, batch: &str, line: &str, locale: &str, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let title = if locale.starts_with("es") {
+        format!("El agente líder del lote {batch} ya no está")
+    } else {
+        format!("The lead of tasks {batch} is gone")
+    };
+    let _ = app.notification().builder().title(title).body(line).show();
 }
 
 /// A state change the user may want to hear about, with what's needed to phrase it.

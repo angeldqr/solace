@@ -28,6 +28,8 @@ pub struct TaskSpec {
 pub enum TaskStatus {
     Starting,
     Running,
+    /// Reported done; the project's checks are running in the background.
+    Checking,
     Done,
     Failed,
     /// Its pane went away before the worker reported.
@@ -264,11 +266,11 @@ pub enum Wake {
     Skip,
 }
 
-/// Whether a lead that last got input `since_last_input` ago may be mid-message: always within
-/// 5 s, and until 2 minutes pass when the last input wasn't an Enter (an untouched draft is abandoned).
+/// Whether a pane that last got input `since_last_input` ago may be mid-message: always within
+/// 5 s, and for as long as the last input wasn't an Enter (a draft stays a draft until the user
+/// sends or clears it, or a notice typed after it would be sent along with it).
 pub fn drafting(since_last_input: Duration, ended_with_enter: bool) -> bool {
-    since_last_input < Duration::from_secs(5)
-        || (!ended_with_enter && since_last_input < Duration::from_secs(120))
+    since_last_input < Duration::from_secs(5) || !ended_with_enter
 }
 
 /// `lead` is the state of the agent in the lead's pane, `None` when there is none.
@@ -280,10 +282,38 @@ pub fn wake(lead: Option<AgentState>, drafting: bool) -> Wake {
     }
 }
 
-/// The line typed into the lead's pane when every task has finished.
+/// The facts not told yet. A fact that no longer holds is forgotten first, so one that comes back
+/// later is news again. The caller adds to `told` what it really tells.
+pub fn untold<'a>(
+    facts: &'a [(String, String)],
+    told: &mut Vec<String>,
+) -> Vec<&'a (String, String)> {
+    told.retain(|key| facts.iter().any(|(k, _)| k == key));
+    facts.iter().filter(|(k, _)| !told.contains(k)).collect()
+}
+
+/// What is typed into the lead's pane for one or more notices.
+pub fn wake_text(lines: &[&str]) -> String {
+    match lines {
+        [one] => format!("[Solace] {one}"),
+        _ => {
+            let list: Vec<String> = lines.iter().map(|l| format!("- {l}")).collect();
+            format!("[Solace] {} updates:\n{}", lines.len(), list.join("\n"))
+        }
+    }
+}
+
+/// The notice for the lead when every task has finished.
 pub fn wake_line(batch: &str, done: usize, total: usize) -> String {
     format!(
-        "[Solace] Tasks {batch} finished: {done}/{total} done. Run solace tasks wait {batch} for summaries, branches and merge order."
+        "Tasks {batch} finished: {done}/{total} done. Run solace tasks wait {batch} for summaries, branches and merge order; solace tasks review {batch} starts a cross review by other CLIs."
+    )
+}
+
+/// The notice for the lead when a worker stopped before it could report.
+pub fn ended_line(id: &str, kind: &str, title: &str, why: &str) -> String {
+    format!(
+        "Task {id} ({kind}, \"{title}\") stopped: {why}. Its branch keeps any commits; to continue it with another CLI run: solace tasks retry {id} --kind auto"
     )
 }
 
@@ -468,12 +498,39 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_is_abandoned_after_two_minutes() {
+    fn a_draft_stays_a_draft_until_it_is_sent() {
         let s = Duration::from_secs;
         assert!(drafting(s(1), true));
-        assert!(!drafting(s(6), true));
+        assert!(!drafting(s(10), true));
         assert!(drafting(s(60), false));
-        assert!(!drafting(s(120), false));
+        assert!(drafting(s(600), false));
+    }
+
+    #[test]
+    fn untold_forgets_facts_that_stop_holding() {
+        let fact = |k: &str| (k.to_string(), format!("text {k}"));
+        let mut told = vec!["end:a".to_string(), "end:b".to_string()];
+        let facts = [fact("end:a"), fact("end:c")];
+        let news = untold(&facts, &mut told);
+        assert_eq!(news, vec![&fact("end:c")]);
+        // b stopped holding, so it is forgotten and would be news again.
+        assert_eq!(told, vec!["end:a"]);
+        let again = [fact("end:a"), fact("end:b")];
+        assert_eq!(untold(&again, &mut told), vec![&fact("end:b")]);
+    }
+
+    #[test]
+    fn notices_are_one_line_or_a_list() {
+        assert_eq!(wake_text(&["a"]), "[Solace] a");
+        assert_eq!(wake_text(&["a", "b"]), "[Solace] 2 updates:\n- a\n- b");
+    }
+
+    #[test]
+    fn a_stopped_worker_is_reported_with_a_way_on() {
+        assert_eq!(
+            ended_line("b7-2", "codex", "Fix it", "agent exited"),
+            "Task b7-2 (codex, \"Fix it\") stopped: agent exited. Its branch keeps any commits; to continue it with another CLI run: solace tasks retry b7-2 --kind auto"
+        );
     }
 
     #[test]
@@ -485,7 +542,7 @@ mod tests {
         assert_eq!(wake(None, false), Wake::Skip);
         assert_eq!(
             wake_line("b7", 2, 3),
-            "[Solace] Tasks b7 finished: 2/3 done. Run solace tasks wait b7 for summaries, branches and merge order."
+            "Tasks b7 finished: 2/3 done. Run solace tasks wait b7 for summaries, branches and merge order; solace tasks review b7 starts a cross review by other CLIs."
         );
     }
 }

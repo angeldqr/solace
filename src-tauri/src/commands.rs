@@ -341,14 +341,23 @@ fn is_terminal_reply(data: &str) -> bool {
         || (rest.starts_with(['?', '>']) && rest.ends_with('c'))
 }
 
+/// What a write means for a draft in the pane: `None` when it isn't the user typing (terminal
+/// replies, arrows, mouse, focus), else whether it sent or cleared the draft (Enter outside a
+/// paste, which never submits, or Ctrl+C).
+fn typed_input(data: &str) -> Option<bool> {
+    let paste = data.starts_with("\x1b[200~");
+    if is_terminal_reply(data) || (data.starts_with('\x1b') && !paste) {
+        return None;
+    }
+    Some((!paste && data.contains('\r')) || data == "\x03")
+}
+
 /// False when the pane has no shell (it ended), so the UI can offer to start a new one.
 #[tauri::command]
 pub fn pty_write(state: State<Shared>, pane: PaneId, data: String) -> bool {
     let mut state = state.locked();
-    if !is_terminal_reply(&data) {
-        // A paste never submits, so only Enter typed outside one counts.
-        let enter = !data.starts_with("\x1b[200~") && data.contains('\r');
-        state.typed.insert(pane, (std::time::Instant::now(), enter));
+    if let Some(ended) = typed_input(&data) {
+        state.typed.insert(pane, (std::time::Instant::now(), ended));
     }
     let pty = state.ptys.get(&pane);
     if let Some(pty) = pty {
@@ -374,7 +383,18 @@ pub fn pty_pause(state: State<Shared>, pane: PaneId, paused: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{installed_agents, is_terminal_reply};
+    use super::{installed_agents, is_terminal_reply, typed_input};
+
+    #[test]
+    fn drafts_ignore_mouse_and_arrows() {
+        assert_eq!(typed_input("\x1b[A"), None);
+        assert_eq!(typed_input("\x1b[<0;10;5M"), None);
+        assert_eq!(typed_input("\x1b[I"), None);
+        assert_eq!(typed_input("hi"), Some(false));
+        assert_eq!(typed_input("\r"), Some(true));
+        assert_eq!(typed_input("\x03"), Some(true));
+        assert_eq!(typed_input("\x1b[200~a\rb\x1b[201~"), Some(false));
+    }
 
     #[test]
     fn only_terminal_replies_are_not_user_input() {

@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use solace_core::agents::{AgentDef, AgentState, catalog};
 use solace_core::tasks::{
-    TaskSpec, TaskStatus, Tree, Wake, batch_id, branch, pick_kind, validate, wake, wake_line,
-    worker_prompt,
+    TaskSpec, TaskStatus, Tree, Wake, batch_id, branch, ended_line, pick_kind, untold, validate,
+    wake, wake_line, wake_text, worker_prompt,
 };
 use solace_core::terminals::PaneId;
 use solace_infra::git;
@@ -44,8 +44,55 @@ pub struct Batch {
     base: Option<String>,
     created: u64,
     tasks: Vec<Task>,
-    /// The lead has been told, or needs no telling, that every task finished.
-    announced: bool,
+    /// Keys of the facts the lead has been told (or needs no telling): see `facts`.
+    told: Vec<String>,
+    events: Vec<Event>,
+    /// News for the lead is waiting behind the user's draft.
+    held: bool,
+}
+
+const EVENTS_MAX: usize = 200;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    at: u64,
+    task: Option<String>,
+    agent: Option<&'static str>,
+    kind: EventKind,
+    text: Option<String>,
+}
+
+// Asked, Replied, Limit, Retried and Review are recorded by the cross-agent commands that follow.
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventKind {
+    Started,
+    Checking,
+    ChecksFailed,
+    Done,
+    Failed,
+    Closed,
+    LeadGone,
+    Asked,
+    Replied,
+    Limit,
+    Retried,
+    Review,
+}
+
+fn record(events: &mut Vec<Event>, task: Option<&Task>, kind: EventKind, text: Option<String>) {
+    events.push(Event {
+        at: now_ms(),
+        task: task.map(|t| t.id.clone()),
+        agent: task.map(|t| t.kind),
+        kind,
+        text,
+    });
+    if events.len() > EVENTS_MAX {
+        events.drain(..events.len() - EVENTS_MAX);
+    }
 }
 
 pub struct Task {
@@ -70,6 +117,8 @@ pub struct Task {
     checks: Option<bool>,
     /// Other tasks of the batch that changed the same files.
     conflicts: Vec<Conflict>,
+    /// Lines waiting to be typed into the worker's pane once its agent is idle.
+    outbox: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -107,6 +156,8 @@ pub struct BatchView {
     base: Option<String>,
     created_at: u64,
     tasks: Vec<TaskView>,
+    events: Vec<Event>,
+    held: bool,
 }
 
 fn now_ms() -> u64 {
@@ -175,54 +226,142 @@ pub fn observe(s: &mut AppState) -> bool {
         .filter(|p| agent_in(s, *p).is_some())
         .collect();
     let mut changed = false;
-    for t in s.batches.iter_mut().flat_map(|b| b.tasks.iter_mut()) {
-        let Some(pane) = t.pane else { continue };
-        let here = present.contains(&pane);
-        if here {
-            t.seen = Some(Instant::now());
+    for b in &mut s.batches {
+        for t in &mut b.tasks {
+            let Some(pane) = t.pane else { continue };
+            let here = present.contains(&pane);
+            if here {
+                t.seen = Some(Instant::now());
+            }
+            let gone = matches!(t.status, TaskStatus::Starting | TaskStatus::Running)
+                && !here
+                && t.seen.is_some_and(|at| at.elapsed() >= AGENT_GONE_AFTER);
+            if gone && !t.gone {
+                record(&mut b.events, Some(t), EventKind::Closed, None);
+            }
+            changed |= gone != t.gone;
+            t.gone = gone;
         }
-        let gone = matches!(t.status, TaskStatus::Starting | TaskStatus::Running)
-            && !here
-            && t.seen.is_some_and(|at| at.elapsed() >= AGENT_GONE_AFTER);
-        changed |= gone != t.gone;
-        t.gone = gone;
     }
     changed
 }
 
-/// Notices to type into leads whose batch has just finished. A lead that is busy or being typed
-/// to is asked again on the next call; a lead that is gone is forgotten.
-pub fn wake_lines(s: &mut AppState) -> Vec<(PaneId, String)> {
-    let mut lines = Vec::new();
-    for i in 0..s.batches.len() {
-        let b = &s.batches[i];
-        if !b.tasks.iter().all(|t| status_of(s, t).finished()) {
-            // A gone worker's agent restarted: the next finish is news again.
-            s.batches[i].announced = false;
-            continue;
-        }
-        if b.announced {
-            continue;
-        }
-        let state = b.lead.and_then(|p| agent_in(s, p)).map(|(_, state)| state);
-        let drafting = b
-            .lead
-            .and_then(|p| s.typed.get(&p))
-            .is_some_and(|(at, enter)| solace_core::tasks::drafting(at.elapsed(), *enter));
+/// What `wakes` decided: lines to type into panes, notices for leads that are gone (batch, line)
+/// and whether the board changed.
+pub struct Wakes {
+    pub typed: Vec<(PaneId, String)>,
+    pub orphaned: Vec<(String, String)>,
+    pub changed: bool,
+}
+
+/// What the lead should hear about a batch right now, keyed so each is told once: every task
+/// finished, or else each worker that stopped without reporting.
+fn facts(s: &AppState, b: &Batch) -> Vec<(String, String)> {
+    if b.tasks.iter().all(|t| status_of(s, t).finished()) {
         let done = b
             .tasks
             .iter()
             .filter(|t| status_of(s, t) == TaskStatus::Done)
             .count();
-        let line = b.lead.map(|p| (p, wake_line(&b.id, done, b.tasks.len())));
-        match wake(state, drafting) {
-            Wake::Later => continue,
-            Wake::Now => lines.extend(line),
-            Wake::Skip => {}
-        }
-        s.batches[i].announced = true;
+        return vec![("all".into(), wake_line(&b.id, done, b.tasks.len()))];
     }
-    lines
+    b.tasks
+        .iter()
+        .filter(|t| matches!(status_of(s, t), TaskStatus::Failed | TaskStatus::Closed))
+        .map(|t| {
+            let line = |text: &Option<String>| {
+                text.as_deref()
+                    .and_then(|x| x.lines().find(|l| !l.trim().is_empty()))
+                    .map(str::to_string)
+            };
+            let why = line(&t.summary)
+                .or_else(|| line(&t.error))
+                .unwrap_or_else(|| "its agent exited before reporting".into());
+            (
+                format!("end:{}", t.id),
+                ended_line(&t.id, t.kind, &t.title, &why),
+            )
+        })
+        .collect()
+}
+
+/// Whether the user may be mid-message in `pane`.
+fn drafting(s: &AppState, pane: PaneId) -> bool {
+    s.typed
+        .get(&pane)
+        .is_some_and(|(at, enter)| solace_core::tasks::drafting(at.elapsed(), *enter))
+}
+
+/// Notices to type into leads about news in their batch, and into workers about failed checks. A
+/// lead that is busy or being typed to is asked again on the next call; one that is gone is
+/// reported as such.
+pub fn wakes(s: &mut AppState) -> Wakes {
+    let mut out = Wakes {
+        typed: Vec::new(),
+        orphaned: Vec::new(),
+        changed: false,
+    };
+    for i in 0..s.batches.len() {
+        let b = &s.batches[i];
+        let facts = facts(s, b);
+        let mut told = b.told.clone();
+        let news: Vec<(String, String)> = untold(&facts, &mut told).into_iter().cloned().collect();
+        let state = b.lead.and_then(|p| agent_in(s, p)).map(|(_, state)| state);
+        let drafting = b.lead.is_some_and(|p| drafting(s, p));
+        let lead = b.lead;
+        let b = &mut s.batches[i];
+        b.told = told;
+        if news.is_empty() {
+            out.changed |= b.held;
+            b.held = false;
+            continue;
+        }
+        let first = news[0].1.clone();
+        let tell = |b: &mut Batch| b.told.extend(news.iter().map(|(k, _)| k.clone()));
+        match wake(state, drafting) {
+            Wake::Now => {
+                let lines: Vec<&str> = news.iter().map(|(_, l)| l.as_str()).collect();
+                out.typed.extend(lead.map(|p| (p, wake_text(&lines))));
+                tell(b);
+                out.changed |= b.held;
+                b.held = false;
+            }
+            Wake::Later => {
+                let held = drafting && state == Some(AgentState::Idle);
+                out.changed |= held != b.held;
+                b.held = held;
+            }
+            Wake::Skip => {
+                record(
+                    &mut b.events,
+                    None,
+                    EventKind::LeadGone,
+                    Some(first.clone()),
+                );
+                out.orphaned.push((b.id.clone(), first));
+                tell(b);
+                out.changed = true;
+            }
+        }
+    }
+    let ready: Vec<(usize, usize)> = (0..s.batches.len())
+        .flat_map(|i| (0..s.batches[i].tasks.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| {
+            let t = &s.batches[i].tasks[j];
+            !t.outbox.is_empty()
+                && t.pane.is_some_and(|p| {
+                    agent_in(s, p).is_some_and(|(_, st)| st == AgentState::Idle) && !drafting(s, p)
+                })
+        })
+        .collect();
+    for (i, j) in ready {
+        let t = &mut s.batches[i].tasks[j];
+        out.typed.extend(
+            t.pane
+                .map(|p| (p, std::mem::take(&mut t.outbox).join("\n\n"))),
+        );
+    }
+    out
 }
 
 fn batch_view(s: &AppState, b: &Batch) -> BatchView {
@@ -233,6 +372,8 @@ fn batch_view(s: &AppState, b: &Batch) -> BatchView {
         base: b.base.clone(),
         created_at: b.created,
         tasks: b.tasks.iter().map(|t| task_view(s, t)).collect(),
+        events: b.events.clone(),
+        held: b.held,
     }
 }
 
@@ -244,15 +385,20 @@ fn emit(app: &AppHandle, s: &AppState) {
     let _ = app.emit("tasks", views(s));
 }
 
-/// Changes one task and tells the UI.
-fn modify<T>(app: &AppHandle, task: &str, f: impl FnOnce(&mut Task) -> T) -> Option<T> {
+/// Changes one task (with its batch's event log) and tells the UI.
+fn modify<T>(
+    app: &AppHandle,
+    task: &str,
+    f: impl FnOnce(&mut Task, &mut Vec<Event>) -> T,
+) -> Option<T> {
     with_state(app, |s| {
-        let found = s
-            .batches
-            .iter_mut()
-            .flat_map(|b| b.tasks.iter_mut())
-            .find(|t| t.id == task)
-            .map(f);
+        let mut found = None;
+        for b in &mut s.batches {
+            if let Some(t) = b.tasks.iter_mut().find(|t| t.id == task) {
+                found = Some(f(t, &mut b.events));
+                break;
+            }
+        }
         emit(app, s);
         found
     })
@@ -345,7 +491,6 @@ fn context(
         } else {
             want
         };
-        let explicit = spec.kind.as_deref().or(kind).filter(|k| *k != "auto");
         let def = catalog()
             .iter()
             .find(|a| a.id == want && a.command().is_some())
@@ -356,7 +501,7 @@ fn context(
                     ids.join(", ")
                 )
             })?;
-        if explicit.is_some() && !wsl && !def.command().is_some_and(solace_infra::system::on_path) {
+        if !wsl && !def.command().is_some_and(solace_infra::system::on_path) {
             return Err(format!(
                 "{want} is not installed: its command {:?} is not on PATH",
                 def.command().unwrap_or_default()
@@ -521,6 +666,7 @@ pub fn start(
             since: now_ms(),
             checks: None,
             conflicts: Vec::new(),
+            outbox: Vec::new(),
             seen: None,
             gone: false,
         });
@@ -530,7 +676,7 @@ pub fn start(
         "batch": ctx.batch,
         "base": base,
         "warnings": warnings,
-        "next": "End your turn; Solace types a notice into this pane when every task has finished.",
+        "next": "End your turn; Solace types a notice into this pane when a worker asks something, stops, runs out of usage, or when every task has finished.",
         "tasks": tasks.iter().map(|t| json!({
             "id": t.id, "title": t.title, "kind": t.kind, "pane": t.pane,
             "branch": t.branch, "worktree": t.worktree.as_deref().map(shown), "error": t.error,
@@ -568,7 +714,9 @@ pub fn start(
             base,
             created: now_ms(),
             tasks,
-            announced: false,
+            told: Vec::new(),
+            events: Vec::new(),
+            held: false,
         });
         emit(app, s);
     });
@@ -593,21 +741,28 @@ pub fn start(
             {
                 return;
             }
-            modify(&app, &id, |t| {
+            modify(&app, &id, |t, events| {
                 // A worker that reported before the prompt call returned keeps its result.
                 if t.status != TaskStatus::Starting {
                     return;
                 }
                 t.since = now_ms();
-                match outcome {
-                    Ok(Launched::Sent) => t.status = TaskStatus::Running,
+                let failure = match outcome {
+                    Ok(Launched::Sent) => None,
                     Ok(Launched::Blocked | Launched::TimedOut | Launched::Gone) => {
-                        t.status = TaskStatus::Failed;
-                        t.error = Some("the agent did not become ready".into());
+                        Some("the agent did not become ready".to_string())
                     }
-                    Err(err) => {
+                    Err(err) => Some(err),
+                };
+                match failure {
+                    None => {
+                        t.status = TaskStatus::Running;
+                        record(events, Some(t), EventKind::Started, None);
+                    }
+                    Some(err) => {
                         t.status = TaskStatus::Failed;
-                        t.error = Some(err);
+                        t.error = Some(err.clone());
+                        record(events, Some(t), EventKind::Failed, Some(err));
                     }
                 }
             });
@@ -639,6 +794,9 @@ pub fn done(
         if pane.is_some() && pane != found.pane {
             return Err(format!("task {task} belongs to another pane"));
         }
+        if found.status == TaskStatus::Checking {
+            return Err("the checks of your last report are still running: end your turn; Solace tells you if they fail".into());
+        }
         Ok((
             found.worktree.clone(),
             found.branch.clone(),
@@ -664,50 +822,96 @@ pub fn done(
             ));
         }
     }
-    let mut passed = None;
     // shortcut: checks run on Windows/macOS/Linux folders only; under WSL they would need the distro's toolchain.
-    if !failed
-        && !wsl
-        && let (Some(dir), Some(top)) = (&worktree, &top)
-    {
-        if let Err(err) = run_checks(dir, top) {
-            modify(app, task, |t| {
-                t.checks = Some(false);
-                t.error = Some(err.lines().next().unwrap_or_default().to_string());
-            });
-            return Err(err);
+    let checking = match (&worktree, &top) {
+        (Some(dir), Some(top)) if !failed && !wsl => {
+            Some((dir.clone(), top.clone(), check_commands(dir, top)))
         }
-        passed = Some(true);
+        _ => None,
     }
+    .filter(|(_, _, commands)| !commands.is_empty());
     let summary: String = summary.chars().take(SUMMARY_MAX).collect();
-    modify(app, task, |t| {
-        t.status = if failed {
-            TaskStatus::Failed
-        } else {
-            TaskStatus::Done
-        };
+    let Some((dir, top, commands)) = checking else {
+        modify(app, task, |t, events| {
+            t.status = if failed {
+                TaskStatus::Failed
+            } else {
+                TaskStatus::Done
+            };
+            t.summary = Some(summary);
+            t.error = failed.then(|| "the agent reported it could not finish".to_string());
+            t.since = now_ms();
+            t.checks = None;
+            let kind = if failed {
+                EventKind::Failed
+            } else {
+                EventKind::Done
+            };
+            record(events, Some(t), kind, None);
+        });
+        return Ok(json!({ "task": task, "status": if failed { "failed" } else { "done" } }));
+    };
+    // The worker's shell tool gives up after a couple of minutes, so the checks run on their own
+    // thread and a failure is typed into the worker's pane.
+    modify(app, task, |t, events| {
+        t.status = TaskStatus::Checking;
         t.summary = Some(summary);
-        t.error = failed.then(|| "the agent reported it could not finish".to_string());
+        t.error = None;
         t.since = now_ms();
-        t.checks = passed;
+        t.checks = None;
+        record(events, Some(t), EventKind::Checking, None);
     });
-    Ok(json!({ "task": task, "status": if failed { "failed" } else { "done" } }))
+    let (app, id, shown_commands) = (app.clone(), task.to_string(), commands.clone());
+    thread::spawn(move || {
+        let outcome = run_checks(&dir, &top, &commands);
+        modify(&app, &id, |t, events| {
+            // The pane may have been cleaned up or the task retried meanwhile.
+            if t.status != TaskStatus::Checking {
+                return;
+            }
+            t.since = now_ms();
+            match outcome {
+                Ok(()) => {
+                    t.status = TaskStatus::Done;
+                    t.checks = Some(true);
+                    record(events, Some(t), EventKind::Done, None);
+                }
+                Err(err) => {
+                    let first = err.lines().next().unwrap_or_default().to_string();
+                    t.status = TaskStatus::Running;
+                    t.checks = Some(false);
+                    t.error = Some(first.clone());
+                    t.outbox.push(format!("[Solace] {err}"));
+                    record(events, Some(t), EventKind::ChecksFailed, Some(first));
+                }
+            }
+        });
+    });
+    Ok(json!({
+        "task": task, "status": "checking", "checks": shown_commands,
+        "next": "Solace is running the project's checks. End your turn now: if one fails, Solace types the error into this pane; if they pass, the task is done.",
+    }))
 }
 
 /// One check may take this long (a first build in a fresh worktree is slow).
 const CHECK_WITHIN: Duration = Duration::from_secs(15 * 60);
 
-/// The project's checks in the worktree; the first failure is the error the worker sees.
-fn run_checks(dir: &Path, top: &Path) -> Result<()> {
+/// What must pass in the worktree before a task counts as done.
+fn check_commands(dir: &Path, top: &Path) -> Vec<String> {
     let local = |f: &str| std::fs::read_to_string(top.join(".solace").join(f)).ok();
     let tree = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    solace_core::tasks::checks(local, tree)
+}
+
+/// The commands in the worktree; the first failure is the error the worker sees.
+fn run_checks(dir: &Path, top: &Path, commands: &[String]) -> Result<()> {
     // Worktrees share the repository's build folder instead of each building from scratch.
     let env: Vec<(&str, String)> = match std::env::var_os("CARGO_TARGET_DIR") {
         None => vec![("CARGO_TARGET_DIR", top.join("target").display().to_string())],
         Some(_) => Vec::new(),
     };
-    for command in solace_core::tasks::checks(local, tree) {
-        let outcome = solace_infra::checks::run(dir, &command, &env, CHECK_WITHIN);
+    for command in commands {
+        let outcome = solace_infra::checks::run(dir, command, &env, CHECK_WITHIN);
         if !outcome.ok {
             return Err(format!(
                 "checks failed: `{command}`\n{}\n\nFix it, commit, and run solace task done again. If the failure has nothing to do with your task, report it with --failed and say why. (Checks come from .solace/checks.toml, or the project's test, lint and typecheck scripts.)",
@@ -859,8 +1063,9 @@ pub fn wait(
                 .batches
                 .iter_mut()
                 .find(|b| b.id == id && from.is_some() && b.lead == from)
+            && !b.told.iter().any(|k| k == "all")
         {
-            b.announced = true;
+            b.told.push("all".into());
         }
         let batch = s
             .batches
@@ -913,10 +1118,12 @@ pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) ->
             .find(|b| b.id == batch)
             .ok_or_else(|| format!("no batch {batch:?}"))?;
         if !force
-            && let Some(t) = b
-                .tasks
-                .iter()
-                .find(|t| matches!(status_of(s, t), TaskStatus::Starting | TaskStatus::Running))
+            && let Some(t) = b.tasks.iter().find(|t| {
+                matches!(
+                    status_of(s, t),
+                    TaskStatus::Starting | TaskStatus::Running | TaskStatus::Checking
+                )
+            })
         {
             return Err(format!(
                 "task {} is still running: wait for it with solace tasks wait",
