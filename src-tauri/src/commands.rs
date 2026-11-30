@@ -341,23 +341,41 @@ fn is_terminal_reply(data: &str) -> bool {
         || (rest.starts_with(['?', '>']) && rest.ends_with('c'))
 }
 
-/// What a write means for a draft in the pane: `None` when it isn't the user typing (terminal
-/// replies, arrows, mouse, focus), else whether it sent or cleared the draft (Enter outside a
-/// paste, which never submits, or Ctrl+C).
-fn typed_input(data: &str) -> Option<bool> {
-    let paste = data.starts_with("\x1b[200~");
-    if is_terminal_reply(data) || (data.starts_with('\x1b') && !paste) {
+/// How long the unsent draft in a pane is after the user's `data`: `None` when it isn't the user
+/// typing (terminal replies, arrows, mouse, focus). Enter (outside a paste, which never submits),
+/// Ctrl+C, Ctrl+U and Esc leave no draft; Backspace takes one character off.
+fn draft_after(len: usize, data: &str) -> Option<usize> {
+    if is_terminal_reply(data) {
         return None;
     }
-    Some((!paste && data.contains('\r')) || data == "\x03")
+    if let Some(pasted) = data.strip_prefix("\x1b[200~") {
+        return Some(len + pasted.trim_end_matches("\x1b[201~").chars().count());
+    }
+    if data == "\x1b" {
+        return Some(0);
+    }
+    if data.starts_with('\x1b') {
+        return None;
+    }
+    Some(data.chars().fold(len, |n, c| match c {
+        '\r' | '\x03' | '\x15' => 0,
+        '\x7f' | '\x08' => n.saturating_sub(1),
+        c if c.is_control() => n,
+        _ => n + 1,
+    }))
 }
 
 /// False when the pane has no shell (it ended), so the UI can offer to start a new one.
 #[tauri::command]
 pub fn pty_write(state: State<Shared>, pane: PaneId, data: String) -> bool {
     let mut state = state.locked();
-    if let Some(ended) = typed_input(&data) {
-        state.typed.insert(pane, (std::time::Instant::now(), ended));
+    let len = state.typed.get(&pane).map_or(0, |(_, n)| *n);
+    if let Some(next) = draft_after(len, &data) {
+        // Keys pressed while the agent asks something answer it (a menu's "1", "y"): no draft.
+        let asking = crate::agents::agent_in(&state, pane)
+            .is_some_and(|(_, st)| st == solace_core::agents::AgentState::Blocked);
+        let next = if asking { 0 } else { next };
+        state.typed.insert(pane, (std::time::Instant::now(), next));
     }
     let pty = state.ptys.get(&pane);
     if let Some(pty) = pty {
@@ -383,17 +401,23 @@ pub fn pty_pause(state: State<Shared>, pane: PaneId, paused: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{installed_agents, is_terminal_reply, typed_input};
+    use super::{draft_after, installed_agents, is_terminal_reply};
 
     #[test]
-    fn drafts_ignore_mouse_and_arrows() {
-        assert_eq!(typed_input("\x1b[A"), None);
-        assert_eq!(typed_input("\x1b[<0;10;5M"), None);
-        assert_eq!(typed_input("\x1b[I"), None);
-        assert_eq!(typed_input("hi"), Some(false));
-        assert_eq!(typed_input("\r"), Some(true));
-        assert_eq!(typed_input("\x03"), Some(true));
-        assert_eq!(typed_input("\x1b[200~a\rb\x1b[201~"), Some(false));
+    fn drafts_count_what_is_left_to_send() {
+        assert_eq!(draft_after(3, "\x1b[A"), None);
+        assert_eq!(draft_after(3, "\x1b[<0;10;5M"), None);
+        assert_eq!(draft_after(3, "\x1b[I"), None);
+        assert_eq!(draft_after(0, "hi"), Some(2));
+        assert_eq!(draft_after(2, "\r"), Some(0));
+        assert_eq!(draft_after(2, "\x03"), Some(0));
+        assert_eq!(draft_after(2, "\x15"), Some(0));
+        assert_eq!(draft_after(2, "\x1b"), Some(0));
+        // Typed and deleted again: nothing left.
+        assert_eq!(draft_after(2, "\x7f\x7f"), Some(0));
+        assert_eq!(draft_after(0, "\x7f"), Some(0));
+        // A paste never submits, even with a line break inside.
+        assert_eq!(draft_after(0, "\x1b[200~a\rb\x1b[201~"), Some(3));
     }
 
     #[test]

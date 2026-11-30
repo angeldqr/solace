@@ -36,6 +36,8 @@ const AGENT_GONE_AFTER: Duration = Duration::from_secs(20);
 /// How long to wait for a closed pane's processes to let go of their worktree.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 const QUESTION_MAX: usize = 2000;
+/// `tasks clean --orphans` leaves younger worktree folders alone (see `clean_orphans`).
+const ORPHAN_MIN_AGE: Duration = Duration::from_secs(60);
 /// The CLIs whose usage Solace reads, so `auto` can tell which has room.
 // shortcut: only CLIs with a usage meter compete; others must be named, add them when they get meters.
 const METERED: [&str; 5] = ["claude", "codex", "antigravity", "kimi", "opencode"];
@@ -56,6 +58,8 @@ pub struct Batch {
     events: Vec<Event>,
     /// News for the lead is waiting behind the user's draft.
     held: bool,
+    /// When the lead's agent was last seen in its pane: a lead restarting its CLI isn't gone.
+    lead_seen: Option<Instant>,
 }
 
 const EVENTS_MAX: usize = 200;
@@ -246,8 +250,17 @@ pub fn observe(s: &mut AppState) -> bool {
         .collect();
     let quota: Vec<(&str, Option<Option<u64>>)> =
         METERED.iter().map(|k| (*k, quota_out(s, k))).collect();
+    let leads: Vec<PaneId> = s
+        .batches
+        .iter()
+        .filter_map(|b| b.lead)
+        .filter(|p| agent_in(s, *p).is_some())
+        .collect();
     let mut changed = false;
     for b in &mut s.batches {
+        if b.lead.is_some_and(|p| leads.contains(&p)) {
+            b.lead_seen = Some(Instant::now());
+        }
         for t in &mut b.tasks {
             let Some(pane) = t.pane else { continue };
             let here = present.contains(&pane);
@@ -323,15 +336,8 @@ fn facts(s: &AppState, b: &Batch) -> Vec<(String, String)> {
             out.push((format!("limit:{}:{}", t.id, t.kind), line));
         }
     }
-    if b.tasks.iter().all(|t| status_of(s, t).finished()) {
-        let done = b
-            .tasks
-            .iter()
-            .filter(|t| status_of(s, t) == TaskStatus::Done)
-            .count();
-        out.push(("all".into(), wake_line(&b.id, done, b.tasks.len())));
-        return out;
-    }
+    // Kept even once every task finished: a stop already told must not come back as news when
+    // another task is retried.
     out.extend(
         b.tasks
             .iter()
@@ -343,6 +349,14 @@ fn facts(s: &AppState, b: &Batch) -> Vec<(String, String)> {
                 )
             }),
     );
+    if b.tasks.iter().all(|t| status_of(s, t).finished()) {
+        let done = b
+            .tasks
+            .iter()
+            .filter(|t| status_of(s, t) == TaskStatus::Done)
+            .count();
+        out.push(("all".into(), wake_line(&b.id, done, b.tasks.len())));
+    }
     out
 }
 
@@ -357,7 +371,7 @@ fn kind_name(kind: &'static str) -> &'static str {
 fn drafting(s: &AppState, pane: PaneId) -> bool {
     s.typed
         .get(&pane)
-        .is_some_and(|(at, enter)| solace_core::tasks::drafting(at.elapsed(), *enter))
+        .is_some_and(|(at, left)| solace_core::tasks::drafting(at.elapsed(), *left == 0))
 }
 
 /// Notices to type into leads about news in their batch, and into workers about failed checks. A
@@ -376,6 +390,11 @@ pub fn wakes(s: &mut AppState) -> Wakes {
         let news: Vec<(String, String)> = untold(&facts, &mut told).into_iter().cloned().collect();
         let state = b.lead.and_then(|p| agent_in(s, p)).map(|(_, state)| state);
         let drafting = b.lead.is_some_and(|p| drafting(s, p));
+        // A lead whose agent was there a moment ago is restarting it (or a scan missed it).
+        let coming_back = state.is_none()
+            && b.lead.is_some_and(|p| s.session.pane_root(p).is_some())
+            && b.lead_seen
+                .is_some_and(|at| at.elapsed() < AGENT_GONE_AFTER);
         let lead = b.lead;
         let b = &mut s.batches[i];
         b.told = told;
@@ -386,7 +405,12 @@ pub fn wakes(s: &mut AppState) -> Wakes {
         }
         let first = news[0].1.clone();
         let tell = |b: &mut Batch| b.told.extend(news.iter().map(|(k, _)| k.clone()));
-        match wake(state, drafting) {
+        let wake = if coming_back {
+            Wake::Later
+        } else {
+            wake(state, drafting)
+        };
+        match wake {
             Wake::Now => {
                 let lines: Vec<&str> = news.iter().map(|(_, l)| l.as_str()).collect();
                 out.typed.extend(lead.map(|p| (p, wake_text(&lines))));
@@ -488,28 +512,37 @@ pub fn tasks_clean(app: AppHandle, batch: String) -> std::result::Result<(), Val
     }
 }
 
-/// The kind with the most room left among the installed agents whose usage is read, `exclude`d
+/// The metered CLIs on PATH, looked up once per request (each lookup walks the PATH folders).
+/// Under WSL the agents live in the distro, where the Windows PATH can't tell: none.
+fn installed_metered(wsl: bool) -> Vec<&'static str> {
+    if wsl {
+        return Vec::new();
+    }
+    METERED
+        .iter()
+        .copied()
+        .filter(|kind| {
+            catalog()
+                .iter()
+                .find(|a| a.id == *kind)
+                .and_then(AgentDef::command)
+                .is_some_and(solace_infra::system::on_path)
+        })
+        .collect()
+}
+
+/// The kind with the most room left among the `installed` agents whose usage is read, `exclude`d
 /// ones aside. The lead's own kind competes too (and wins ties); `None` when nothing is left.
 fn auto_kind(
     s: &AppState,
     lead: &'static str,
-    wsl: bool,
+    installed: &[&'static str],
     exclude: &[&str],
 ) -> Option<&'static str> {
     let mut candidates: Vec<(&'static str, Option<f64>)> = METERED
         .iter()
         .copied()
-        .filter(|kind| !exclude.contains(kind))
-        // Under WSL the agents live in the distro, where the Windows PATH can't tell.
-        .filter(|kind| {
-            *kind == lead
-                || (!wsl
-                    && catalog()
-                        .iter()
-                        .find(|a| a.id == *kind)
-                        .and_then(AgentDef::command)
-                        .is_some_and(solace_infra::system::on_path))
-        })
+        .filter(|kind| !exclude.contains(kind) && (*kind == lead || installed.contains(kind)))
         .map(|kind| (kind, used_percent(s, kind)))
         .collect();
     if !exclude.contains(&lead) && !candidates.iter().any(|c| c.0 == lead) {
@@ -519,8 +552,10 @@ fn auto_kind(
     candidates.iter().find(|c| c.0 == picked).map(|c| c.0)
 }
 
-/// The catalog entry for `want`, which must be installed (the Windows PATH can't tell under WSL).
-fn agent_def(want: &str, wsl: bool) -> Result<&'static AgentDef> {
+/// The catalog entry for `want`, which must be on PATH unless `trusted`: under WSL (the Windows
+/// PATH can't tell) or when it is the lead's own CLI, already running in a pane whose shell may
+/// see more than Solace's own PATH (a macOS app opened from Finder, a CLI installed since).
+fn agent_def(want: &str, trusted: bool) -> Result<&'static AgentDef> {
     let def = catalog()
         .iter()
         .find(|a| a.id == want && a.command().is_some())
@@ -531,7 +566,7 @@ fn agent_def(want: &str, wsl: bool) -> Result<&'static AgentDef> {
                 ids.join(", ")
             )
         })?;
-    if !wsl && !def.command().is_some_and(solace_infra::system::on_path) {
+    if !trusted && !def.command().is_some_and(solace_infra::system::on_path) {
         return Err(format!(
             "{want} is not installed: its command {:?} is not on PATH",
             def.command().unwrap_or_default()
@@ -577,18 +612,27 @@ fn context(
         .pane_root(lead)
         .ok_or("unknown pane")?
         .to_path_buf();
-    let lead_kind = agent_in(s, lead).map_or("claude", |(id, _)| id);
+    let lead_agent = agent_in(s, lead).map(|(id, _)| id);
+    let lead_kind = lead_agent.unwrap_or("claude");
     let wsl = is_wsl(s);
     let default = kind.unwrap_or(lead_kind);
+    let wants_auto = specs
+        .iter()
+        .any(|spec| spec.kind.as_deref().unwrap_or(default) == "auto");
+    let installed = if wants_auto {
+        installed_metered(wsl)
+    } else {
+        Vec::new()
+    };
     let mut kinds = Vec::new();
     for spec in specs {
         let want = spec.kind.as_deref().unwrap_or(default);
         let want = if want == "auto" {
-            auto_kind(s, lead_kind, wsl, &[]).unwrap_or(lead_kind)
+            auto_kind(s, lead_kind, &installed, &[]).unwrap_or(lead_kind)
         } else {
             want
         };
-        let def = agent_def(want, wsl)?;
+        let def = agent_def(want, wsl || lead_agent == Some(want))?;
         kinds.push(def);
     }
     let mut secs = now_ms() / 1000;
@@ -791,6 +835,11 @@ pub fn start(
             )
         })
         .collect();
+    // A task whose pane couldn't open is already stopped: the board offers to retry it.
+    let mut events = Vec::new();
+    for t in tasks.iter().filter(|t| t.status == TaskStatus::Failed) {
+        record(&mut events, Some(t), EventKind::Failed, t.error.clone());
+    }
     with_state(app, |s| {
         s.batches.push(Batch {
             id: ctx.batch.clone(),
@@ -802,8 +851,9 @@ pub fn start(
             created: now_ms(),
             tasks,
             told: Vec::new(),
-            events: Vec::new(),
+            events,
             held: false,
+            lead_seen: None,
         });
         emit(app, s);
     });
@@ -841,6 +891,12 @@ fn spawn_worker(
         if matches!(outcome, Ok(Launched::Gone))
             || with_state(&app, |s| s.session.pane_root(pane).is_none())
         {
+            modify(&app, &id, |t, events| {
+                // Closed before its agent was ever seen: observe can't tell, so say it here.
+                if t.status == TaskStatus::Starting && t.pane == Some(pane) {
+                    record(events, Some(t), EventKind::Closed, None);
+                }
+            });
             return;
         }
         modify(&app, &id, |t, events| {
@@ -939,6 +995,7 @@ pub fn done(
                 TaskStatus::Done
             };
             t.summary = Some(summary);
+            t.question = None;
             t.error = failed.then(|| "the agent reported it could not finish".to_string());
             t.since = now_ms();
             t.checks = None;
@@ -956,6 +1013,7 @@ pub fn done(
     modify(app, task, |t, events| {
         t.status = TaskStatus::Checking;
         t.summary = Some(summary);
+        t.question = None;
         t.error = None;
         t.since = now_ms();
         t.checks = None;
@@ -980,6 +1038,8 @@ pub fn done(
                     let first = err.lines().next().unwrap_or_default().to_string();
                     t.status = TaskStatus::Running;
                     t.checks = Some(false);
+                    // Its report no longer holds; a later stop must not quote it as the reason.
+                    t.summary = None;
                     t.error = Some(first.clone());
                     t.outbox.push(format!("[Solace] {err}"));
                     record(events, Some(t), EventKind::ChecksFailed, Some(first));
@@ -1395,20 +1455,34 @@ pub fn retry(app: &AppHandle, task: &str, kind: Option<&str>, from: Option<PaneI
                     "task {task} is done: to have another CLI look at it, run solace tasks review"
                 ));
             }
+            // Its worker is making progress: killing it would throw that away.
+            TaskStatus::Running if !t.limited => {
+                return Err(format!(
+                    "task {task} is still running: retry is for a task that stopped or ran out of usage; to steer it, use solace agent prompt {task}"
+                ));
+            }
             _ => {}
         }
+        // Without its worktree the new agent would work in the user's own checkout.
+        if b.top.is_some() && !t.worktree.as_deref().is_some_and(Path::is_dir) {
+            return Err(format!(
+                "task {task} has no worktree any more (it was cleaned up): start it again with solace tasks start"
+            ));
+        }
         let alive = |p: &PaneId| s.session.pane_root(*p).is_some();
-        let lead_kind = from
+        let lead_agent = from
             .or(b.lead)
             .and_then(|p| agent_in(s, p))
-            .map_or("claude", |(id, _)| id);
+            .map(|(id, _)| id);
+        let lead_kind = lead_agent.unwrap_or("claude");
+        let trusted = |k: &str| b.wsl || lead_agent == Some(k);
         let def = match kind {
-            None | Some("auto") => agent_def(
-                auto_kind(s, lead_kind, b.wsl, &[t.kind])
-                    .ok_or("no other installed CLI to retry with; name one with --kind")?,
-                b.wsl,
-            )?,
-            Some(want) => agent_def(want, b.wsl)?,
+            None | Some("auto") => {
+                let auto = auto_kind(s, lead_kind, &installed_metered(b.wsl), &[t.kind])
+                    .ok_or("no other installed CLI to retry with; name one with --kind")?;
+                agent_def(auto, trusted(auto))?
+            }
+            Some(want) => agent_def(want, trusted(want))?,
         };
         Ok(Redo {
             previous: t.kind,
@@ -1561,12 +1635,16 @@ pub fn review(
             .into_iter()
             .flatten()
             .find(|p| s.session.pane_root(*p).is_some());
-        let lead_kind = lead
-            .and_then(|p| agent_in(s, p))
-            .map_or("claude", |(id, _)| id);
+        let lead_agent = lead.and_then(|p| agent_in(s, p)).map(|(id, _)| id);
+        let lead_kind = lead_agent.unwrap_or("claude");
         let fixed = match kind {
             None | Some("auto") => None,
-            Some(want) => Some(agent_def(want, b.wsl)?),
+            Some(want) => Some(agent_def(want, b.wsl || lead_agent == Some(want))?),
+        };
+        let installed = if fixed.is_none() {
+            installed_metered(b.wsl)
+        } else {
+            Vec::new()
         };
         let found: Vec<(String, std::result::Result<Reviewable, String>)> = b
             .tasks
@@ -1583,7 +1661,7 @@ pub fn review(
                             return Err("same CLI as the author".into());
                         }
                         Some(def) => def.id.as_str(),
-                        None => auto_kind(s, lead_kind, b.wsl, &[t.kind])
+                        None => auto_kind(s, lead_kind, &installed, &[t.kind])
                             .ok_or("no other installed CLI")?,
                     };
                     Ok(Reviewable {
@@ -1683,10 +1761,22 @@ pub fn clean_orphans(app: &AppHandle, from: Option<PaneId>, force: bool) -> Resu
             continue;
         }
         let rel = format!(".solace/worktrees/{}", entry.file_name().to_string_lossy());
-        let outcome = if git::worktree_registered(&top, &dir, wsl).unwrap_or(false) {
-            git::worktree_remove_retrying(&top, &rel, force, wsl)
+        // shortcut: a batch still being started has its worktrees on disk before it is in memory;
+        // anything this fresh is left alone rather than tracked through the start.
+        let fresh = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < ORPHAN_MIN_AGE));
+        let outcome = if fresh {
+            Err("changed less than a minute ago: it may belong to a batch that is starting; try again in a minute".to_string())
         } else {
-            git::remove_leftover(&top, &dir, &git::REMOVE_BACKOFF)
+            // Only a folder git says is no worktree is deleted outright: a registered one goes
+            // through git, which refuses uncommitted work without --force, and a git error stops.
+            match git::worktree_registered(&top, &dir, wsl) {
+                Ok(true) => git::worktree_remove_retrying(&top, &rel, force, wsl),
+                Ok(false) => git::remove_leftover(&top, &dir, &git::REMOVE_BACKOFF),
+                Err(err) => Err(err),
+            }
         };
         match outcome {
             Ok(()) => removed.push(rel),

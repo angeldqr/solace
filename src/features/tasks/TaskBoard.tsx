@@ -1,5 +1,5 @@
 import { Check, ChevronRight, Trash2, TriangleAlert, Users, X } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { type AgentStatus, statusOf, useAgents } from "../../shared/agents";
 import { t } from "../../shared/i18n";
 import type { BatchView, TaskView } from "../../shared/ipc";
@@ -115,7 +115,7 @@ export function CleanUpButton({ batch, allFinished }: { batch: string; allFinish
 }
 
 /** `extra` renders at the end of the row. */
-export function TaskRow({ task, extra }: { task: TaskView; extra?: ReactNode }) {
+function TaskRow({ task }: { task: TaskView }) {
   const [open, setOpen] = useState(false);
   const agent = useAgents((s) => s.list.find((a) => a.pane === task.pane));
   const done = useAgents((s) => s.done);
@@ -200,7 +200,6 @@ export function TaskRow({ task, extra }: { task: TaskView; extra?: ReactNode }) 
         ) : (
           <StatusDot status={status} />
         )}
-        {extra}
       </div>
       {open && detail && (
         <p className="line-clamp-4 whitespace-pre-wrap px-2 pb-2 pl-9 text-fg-muted text-xs">

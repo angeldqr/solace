@@ -3,12 +3,14 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How much of a failing check's output is kept: its end, where the errors are.
 const TAIL: usize = 4000;
+/// How long the output is still read once the check has ended.
+const DRAIN_WITHIN: Duration = Duration::from_secs(5);
 
 pub struct Outcome {
     pub ok: bool,
@@ -35,6 +37,7 @@ pub fn run(dir: &Path, command: &str, env: &[(&str, String)], timeout: Duration)
         }
     };
     let buf = Arc::new(Mutex::new(Vec::new()));
+    let (drained, drain) = mpsc::channel::<()>();
     let readers: Vec<_> = [
         child
             .stdout
@@ -48,7 +51,7 @@ pub fn run(dir: &Path, command: &str, env: &[(&str, String)], timeout: Duration)
     .into_iter()
     .flatten()
     .map(|mut stream| {
-        let buf = Arc::clone(&buf);
+        let (buf, drained) = (Arc::clone(&buf), drained.clone());
         thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             while let Ok(n) = stream.read(&mut chunk) {
@@ -57,6 +60,7 @@ pub fn run(dir: &Path, command: &str, env: &[(&str, String)], timeout: Duration)
                 }
                 buf.lock().unwrap().extend_from_slice(&chunk[..n]);
             }
+            let _ = drained.send(());
         })
     })
     .collect();
@@ -71,8 +75,16 @@ pub fn run(dir: &Path, command: &str, env: &[(&str, String)], timeout: Duration)
             }
         }
     };
-    for reader in readers {
-        let _ = reader.join();
+    // A process the check left running (a server started with &) can hold the pipes open for
+    // good: its output is not waited for, and its reader thread is left to end with it.
+    let until = Instant::now() + DRAIN_WITHIN;
+    for _ in &readers {
+        if drain
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .is_err()
+        {
+            break;
+        }
     }
     let text = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     let mut output = tail(&text);
@@ -152,6 +164,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(15),
             "the whole tree is stopped"
         );
+    }
+
+    #[test]
+    fn a_process_the_check_leaves_running_does_not_hold_it() {
+        let dir = std::env::temp_dir();
+        let leaves = if cfg!(windows) {
+            "start /b ping -n 30 127.0.0.1 >nul & echo done"
+        } else {
+            "sleep 30 & echo done"
+        };
+        let started = Instant::now();
+        let outcome = run(&dir, leaves, &[], Duration::from_secs(60));
+        assert!(
+            outcome.ok && outcome.output.contains("done"),
+            "{}",
+            outcome.output
+        );
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]
