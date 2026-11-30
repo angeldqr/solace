@@ -1,3 +1,4 @@
+use crate::Locked;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -103,7 +104,7 @@ pub fn watch(app: AppHandle) {
             processes.refresh();
             let panes: Vec<(u32, u32)> = {
                 let state = app.state::<Shared>();
-                let state = state.lock().unwrap();
+                let state = state.locked();
                 state
                     .ptys
                     .iter()
@@ -114,7 +115,7 @@ pub fn watch(app: AppHandle) {
         }
         let scanned = tick.is_multiple_of(SCAN_EVERY);
         let state = app.state::<Shared>();
-        let mut state = state.lock().unwrap();
+        let mut state = state.locked();
         let mut notices = Vec::new();
         let mut usage_changed = false;
         if update(

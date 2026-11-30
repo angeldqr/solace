@@ -1,3 +1,4 @@
+use crate::Locked;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +56,7 @@ fn update(
     state: &Shared,
     use_case: impl FnOnce(&mut Session) -> Option<Vec<PaneId>>,
 ) -> Result {
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     let closed = use_case(&mut state.session).ok_or("not found")?;
     for pane in closed {
         if let Some(pty) = state.ptys.remove(&pane) {
@@ -72,14 +73,14 @@ fn none_closed(ok: bool) -> Option<Vec<PaneId>> {
 
 #[tauri::command]
 pub fn agents_get(state: State<Shared>) -> Vec<crate::agents::AgentView> {
-    crate::agents::views(&state.lock().unwrap())
+    crate::agents::views(&state.locked())
 }
 
 /// Called once per page load. Panes the reloaded page doesn't show yet would otherwise stay
 /// paused with nobody left to resume them, silently stalling their shells.
 #[tauri::command]
 pub fn session_get(state: State<Shared>) -> SessionView {
-    let state = state.lock().unwrap();
+    let state = state.locked();
     for pty in state.ptys.values() {
         pty.set_paused(false);
     }
@@ -129,8 +130,7 @@ fn installed_agents(wsl: bool, on_path: impl Fn(&str) -> bool) -> Vec<(String, S
 pub fn agents_installed(state: State<Shared>) -> Vec<(String, String)> {
     static ON_PATH: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
     let wsl = state
-        .lock()
-        .unwrap()
+        .locked()
         .settings
         .shell
         .as_ref()
@@ -151,7 +151,7 @@ pub fn tab_new_agent(app: AppHandle, state: State<Shared>, space: SpaceId, kind:
         .find(|a| a.id == kind)
         .ok_or_else(|| format!("unknown agent kind {kind:?}"))?;
     let pane = {
-        let mut state = state.lock().unwrap();
+        let mut state = state.locked();
         let pane = state.session.new_tab(space).ok_or("not found")?;
         if let Err(err) = spawn_shell(&app, &mut state, pane, 120, 32, None, None, &[]) {
             eprintln!("could not start shell: {err}");
@@ -224,7 +224,7 @@ pub fn pty_attach(
     rows: u16,
     output: Channel<InvokeResponseBody>,
 ) -> Result {
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     // Raw bytes reach JS as an ArrayBuffer; a Vec<u8> would be sent as a JSON array.
     let sink: Output = Box::new(move |bytes| {
         let _ = output.send(InvokeResponseBody::Raw(bytes));
@@ -317,7 +317,7 @@ fn wslenv() -> String {
 /// `exit` closes the pane; a crash or an external kill (e.g. logoff) keeps it, showing the code.
 fn shell_exited(app: &AppHandle, pane: PaneId, code: Option<u32>) {
     let state = app.state::<Shared>();
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     if state.ptys.remove(&pane).is_some() && code == Some(0) && state.session.close_pane(pane) {
         commit(app, &state);
     }
@@ -344,7 +344,7 @@ fn is_terminal_reply(data: &str) -> bool {
 /// False when the pane has no shell (it ended), so the UI can offer to start a new one.
 #[tauri::command]
 pub fn pty_write(state: State<Shared>, pane: PaneId, data: String) -> bool {
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     if !is_terminal_reply(&data) {
         // A paste never submits, so only Enter typed outside one counts.
         let enter = !data.starts_with("\x1b[200~") && data.contains('\r');
@@ -359,7 +359,7 @@ pub fn pty_write(state: State<Shared>, pane: PaneId, data: String) -> bool {
 
 #[tauri::command]
 pub fn pty_resize(state: State<Shared>, pane: PaneId, cols: u16, rows: u16) -> Result {
-    match state.lock().unwrap().ptys.get(&pane) {
+    match state.locked().ptys.get(&pane) {
         Some(pty) => pty.resize(cols, rows).map_err(|e| e.to_string()),
         None => Ok(()),
     }
@@ -367,7 +367,7 @@ pub fn pty_resize(state: State<Shared>, pane: PaneId, cols: u16, rows: u16) -> R
 
 #[tauri::command]
 pub fn pty_pause(state: State<Shared>, pane: PaneId, paused: bool) {
-    if let Some(pty) = state.lock().unwrap().ptys.get(&pane) {
+    if let Some(pty) = state.locked().ptys.get(&pane) {
         pty.set_paused(paused);
     }
 }

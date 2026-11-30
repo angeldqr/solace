@@ -10,7 +10,7 @@ mod usage;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use solace_core::session::Session;
 use solace_core::terminals::PaneId;
@@ -58,6 +58,18 @@ pub(crate) fn endpoint() -> &'static str {
 }
 
 type Shared = Mutex<AppState>;
+
+/// Locks a mutex even after a panic poisoned it: one failing IPC call must not take every later
+/// call and the agent watcher down with it.
+pub(crate) trait Locked<T> {
+    fn locked(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for Mutex<T> {
+    fn locked(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
@@ -134,7 +146,7 @@ pub fn run() {
                 creators: HashMap::new(),
                 typed: HashMap::new(),
             }));
-            files::sync_watchers(&app.state::<Shared>().lock().unwrap());
+            files::sync_watchers(&app.state::<Shared>().locked());
             let handle = app.handle().clone();
             if let Err(err) = solace_infra::ipc::serve(endpoint(), move |envelope| {
                 orchestration::handle(&handle, envelope)
@@ -204,8 +216,7 @@ pub fn run() {
             // session keeps every pane for the next launch.
             let ptys: Vec<Pty> = app
                 .state::<Shared>()
-                .lock()
-                .unwrap()
+                .locked()
                 .ptys
                 .drain()
                 .map(|(_, p)| p)
@@ -213,4 +224,23 @@ pub fn run() {
             ptys.into_iter().for_each(Pty::kill);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_poisoned_lock_still_opens() {
+        let m = std::sync::Arc::new(Mutex::new(1));
+        let held = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            panic!("poison it");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        *m.locked() += 1;
+        assert_eq!(*m.locked(), 2);
+    }
 }

@@ -1,6 +1,7 @@
 //! Parallel tasks: `solace tasks start` turns a list of tasks into worker agents, each in its own
 //! git worktree and pane, and keeps the board the UI shows. The rules live in solace-core.
 
+use crate::Locked;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -259,7 +260,7 @@ fn modify<T>(app: &AppHandle, task: &str, f: impl FnOnce(&mut Task) -> T) -> Opt
 
 #[tauri::command]
 pub fn tasks_get(state: State<Shared>) -> Vec<BatchView> {
-    views(&state.lock().unwrap())
+    views(&state.locked())
 }
 
 /// The "Clean up" button: closes the batch's panes and removes its worktrees, which git refuses

@@ -1,3 +1,4 @@
+use crate::Locked;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
@@ -38,7 +39,7 @@ const OPENABLE: &[&str] = &[
 pub type Watchers = std::sync::Mutex<HashMap<SpaceId, Option<notify::RecommendedWatcher>>>;
 
 fn root_of(state: &State<'_, Shared>, space: SpaceId) -> Result<PathBuf> {
-    let state = state.lock().unwrap();
+    let state = state.locked();
     let space = state
         .session
         .spaces
@@ -299,7 +300,7 @@ pub async fn file_read(
 /// A folder that can't be watched (gone, offline share) is remembered as such rather than
 /// retried on every change, which could stall the app on a network timeout.
 pub fn sync_watchers(state: &AppState) {
-    let mut watchers = state.watchers.lock().unwrap();
+    let mut watchers = state.watchers.locked();
     let open: HashSet<SpaceId> = state.session.spaces.iter().map(|s| s.id).collect();
     watchers.retain(|id, _| open.contains(id));
     for space in &state.session.spaces {
@@ -330,7 +331,7 @@ fn relay_changes(app: AppHandle, events: mpsc::Receiver<SpaceId>) {
         let _ = app.emit("files-changed", changed.into_iter().collect::<Vec<_>>());
         // Emitted under the lock, like every other session update, so it can't overtake a newer one.
         let state = app.state::<Shared>();
-        let state = state.lock().unwrap();
+        let state = state.locked();
         let _ = app.emit("session", view(&state.session));
     }
 }

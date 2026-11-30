@@ -1,3 +1,4 @@
+use crate::Locked;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -250,7 +251,7 @@ fn dispatch(app: &AppHandle, request: Request, caller: &Caller) -> Response {
 
 pub(crate) fn with_state<T>(app: &AppHandle, f: impl FnOnce(&mut AppState) -> T) -> T {
     let state = app.state::<Shared>();
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     f(&mut state)
 }
 

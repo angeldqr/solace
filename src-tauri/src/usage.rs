@@ -2,6 +2,7 @@
 //! the token totals are read from the files those tools keep, and Kimi Code's and OpenCode Go's
 //! come from their servers while the agent runs in a pane with its integration on.
 
+use crate::Locked;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::thread;
@@ -196,7 +197,7 @@ fn fullest(limits: &[Limit], now: u64) -> Option<f64> {
 
 #[tauri::command]
 pub fn usage_get(state: State<Shared>) -> UsageView {
-    view(&state.lock().unwrap())
+    view(&state.locked())
 }
 
 /// Keeps the new report only if it says something new, so the status line firing every few
@@ -240,7 +241,7 @@ pub fn report(app: &AppHandle, pane: Option<PaneId>, agent: &str, status: &Value
         .flatten();
     let session = (agent.to_string(), session);
     let state = app.state::<Shared>();
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     let at = now_secs() * 1000;
     let mut changed = merge(&mut state.usage.providers, agent, limits, plan, at);
     if let Some(pane) = pane
@@ -273,7 +274,7 @@ fn networked_agents(app: &AppHandle) -> Vec<(&'static str, Vec<u32>)> {
     let mut kinds: Vec<(&'static str, Vec<u32>)> = Vec::new();
     {
         let state = app.state::<Shared>();
-        let state = state.lock().unwrap();
+        let state = state.locked();
         for &pane in state.agents.keys() {
             let Some((agent, _)) = crate::agents::agent_in(&state, pane) else {
                 continue;
@@ -375,7 +376,7 @@ fn fetch_limits(agent: &str, panes: &[u32]) -> Option<Vec<Limit>> {
 /// Codex panes, with the folder each works in.
 fn context_panes(app: &AppHandle) -> Vec<(PaneId, &'static str, PathBuf)> {
     let state = app.state::<Shared>();
-    let state = state.lock().unwrap();
+    let state = state.locked();
     state
         .agents
         .keys()
@@ -411,8 +412,7 @@ pub fn watch(app: AppHandle) {
             }
             let reset = app
                 .state::<Shared>()
-                .lock()
-                .unwrap()
+                .locked()
                 .usage
                 .providers
                 .get("claude")
@@ -451,7 +451,7 @@ pub fn watch(app: AppHandle) {
             .collect();
         {
             let state = app.state::<Shared>();
-            let mut state = state.lock().unwrap();
+            let mut state = state.locked();
             let live: Vec<PaneId> = state.ptys.keys().copied().collect();
             let before = view(&state);
             state.usage.sessions.retain(|p, _| live.contains(p));

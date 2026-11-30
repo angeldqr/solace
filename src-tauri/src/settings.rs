@@ -1,3 +1,4 @@
+use crate::Locked;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,7 @@ pub fn shells_list() -> Vec<Shell> {
 
 #[tauri::command]
 pub fn settings_get(state: State<Shared>) -> AppSettings {
-    state.lock().unwrap().settings.clone()
+    state.locked().settings.clone()
 }
 
 /// Only a shell found on this machine is accepted: the webview must not choose arbitrary programs.
@@ -56,14 +57,14 @@ pub fn shell_set(state: State<Shared>, path: Option<String>) -> Result<(), Strin
             Some(path)
         }
     };
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     state.settings.shell = shell;
     persist::save(&state.settings_file, &state.settings).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn notifications_set(state: State<Shared>, enabled: bool) -> Result<(), String> {
-    let mut state = state.lock().unwrap();
+    let mut state = state.locked();
     state.settings.notifications = enabled;
     persist::save(&state.settings_file, &state.settings).map_err(|e| e.to_string())
 }
@@ -72,7 +73,7 @@ pub fn notifications_set(state: State<Shared>, enabled: bool) -> Result<(), Stri
 #[tauri::command]
 pub fn locale_set(state: State<Shared>, locale: String) {
     if locale == "es" || locale == "en" {
-        state.lock().unwrap().locale = locale;
+        state.locked().locale = locale;
     }
 }
 
