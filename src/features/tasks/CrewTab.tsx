@@ -8,7 +8,7 @@ import { Button } from "../../shared/ui/Button";
 import { Tooltip } from "../../shared/ui/Tooltip";
 import { formatElapsed, useNow } from "../../shared/useNow";
 import { MENU_ITEM } from "../agents/HandoffMenu";
-import { detail, type Ring, retryIndex, ringOf, sentence } from "./crew";
+import { detail, type Ring, resetsAt, retryIndex, ringOf, sentence } from "./crew";
 import { CleanUpButton } from "./TaskBoard";
 import { useTasks } from "./tasks";
 
@@ -231,7 +231,12 @@ function Thread({ batch, now }: { batch: BatchView; now: number }) {
     <ol>
       {batch.events.map((event, i) => {
         const { key, vars } = sentence(event, batch.tasks, agentName);
-        const extra = detail(event);
+        const reset = resetsAt(event);
+        const extra = reset
+          ? t("crewResetsAt", {
+              time: reset.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            })
+          : detail(event);
         const retry = retries.get(i);
         return (
           <li

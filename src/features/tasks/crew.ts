@@ -48,9 +48,15 @@ export function sentence(
   };
 }
 
-/** The extra line under a sentence; retried/review carry ids, not prose. */
+/** The extra line under a sentence; retried/review carry ids and limit a reset time, not prose. */
 export function detail(event: CrewEvent) {
-  return ["retried", "review"].includes(event.kind) ? null : event.text;
+  return ["retried", "review", "limit"].includes(event.kind) ? null : event.text;
+}
+
+/** When a limit event's window resets, from its text (unix seconds); null when unknown. */
+export function resetsAt(event: CrewEvent): Date | null {
+  const secs = event.kind === "limit" ? Number(event.text) : Number.NaN;
+  return Number.isFinite(secs) && secs > 0 ? new Date(secs * 1000) : null;
 }
 
 /** Index of the event that offers "Retry with…": the task's latest failed/closed/limit one. */

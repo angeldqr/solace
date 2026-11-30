@@ -39,4 +39,4 @@ Kinds: `claude`, `codex`, `antigravity`, `kimi`, `opencode`, `qwen`, `copilot`, 
 | `solace task ask "<question>"`        | A worker asks the lead agent something.                                                  |
 | `solace task reply <task> "<answer>"` | The lead agent (or you, from the Crew panel) answers a worker.                           |
 
-> **Security:** only Solace panes can use the command (each with its own token). A task's worker can only report; it can't type into your terminals.
+> **Security:** only Solace panes can use the command (each with its own token). A task's worker can only report or ask its lead a question; it can't type into your terminals.

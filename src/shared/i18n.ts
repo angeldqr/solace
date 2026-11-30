@@ -311,6 +311,7 @@ const en = {
   crewEvAsked: "{agent} asks about {task}",
   crewEvReplied: "Answer sent to {agent}",
   crewEvLimit: "{agent} ran out of usage on {task}",
+  crewResetsAt: "Resets at {time}",
   crewEvRetried: "{task} continues with {agent}",
   crewEvReview: "Cross review started",
 };
@@ -633,6 +634,7 @@ const es: Messages = {
   crewEvAsked: "{agent} pregunta sobre {task}",
   crewEvReplied: "Respuesta enviada a {agent}",
   crewEvLimit: "{agent} se quedó sin uso en {task}",
+  crewResetsAt: "Se reinicia a las {time}",
   crewEvRetried: "{task} sigue con {agent}",
   crewEvReview: "Revisión cruzada iniciada",
 };

@@ -39,4 +39,4 @@ Tipos: `claude`, `codex`, `antigravity`, `kimi`, `opencode`, `qwen`, `copilot`, 
 | `solace task ask "<pregunta>"`            | Un trabajador le pregunta algo al agente central.                                     |
 | `solace task reply <tarea> "<respuesta>"` | El agente central (o tú, desde el panel Equipo) responde a un trabajador.             |
 
-> **Seguridad:** solo los paneles de Solace pueden usar el comando (cada uno con su token). Un agente trabajador de una tarea solo puede reportar; no puede escribir en tus terminales.
+> **Seguridad:** solo los paneles de Solace pueden usar el comando (cada uno con su token). Un agente trabajador de una tarea solo puede reportar o hacerle una pregunta a su líder; no puede escribir en tus terminales.

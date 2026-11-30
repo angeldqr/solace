@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { CrewEvent, TaskView } from "../../shared/ipc";
-import { detail, needsYou, openQuestions, retryIndex, ringOf, sentence } from "./crew";
+import { detail, needsYou, openQuestions, resetsAt, retryIndex, ringOf, sentence } from "./crew";
 
 const task = (over: Partial<TaskView> = {}): TaskView => ({
   id: "t1",
@@ -74,4 +74,12 @@ it("counts open questions across batches", () => {
     { tasks: [task({ question: "b" })] },
   ];
   expect(openQuestions(batches)).toBe(2);
+});
+
+it("reads a limit event's reset time and keeps it out of the detail line", () => {
+  const limit = event({ kind: "limit", text: "1700000000" });
+  expect(resetsAt(limit)?.getTime()).toBe(1_700_000_000_000);
+  expect(detail(limit)).toBeNull();
+  expect(resetsAt(event({ kind: "limit", text: null }))).toBeNull();
+  expect(resetsAt(event({ kind: "asked", text: "123" }))).toBeNull();
 });
