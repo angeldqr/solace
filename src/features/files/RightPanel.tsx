@@ -5,6 +5,7 @@ import type { Space } from "../../shared/ipc";
 import { IconButton } from "../../shared/ui/IconButton";
 import { ResizeHandle } from "../../shared/ui/ResizeHandle";
 import { useSidebar } from "../spaces/sidebarWidth";
+import { CrewTab } from "../tasks/CrewTab";
 import { ChangesView } from "./ChangesView";
 import { FilesTab } from "./FilesTab";
 import { DEFAULT_WIDTH, MIN_WIDTH, maxWidth, TERMINAL_MIN_WIDTH, usePanel } from "./panel";
@@ -75,6 +76,8 @@ function Panel({ space }: { space: Space }) {
         >
           {tab === "files" ? (
             <FilesTab key={space.id} space={space.id} changes={changes} />
+          ) : tab === "crew" ? (
+            <CrewTab />
           ) : (
             <ChangesView key={space.id} space={space.id} changes={changes} />
           )}

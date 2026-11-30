@@ -1,5 +1,5 @@
 import { Check, ChevronRight, Trash2, TriangleAlert, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { type AgentStatus, statusOf, useAgents } from "../../shared/agents";
 import { t } from "../../shared/i18n";
 import type { BatchView, TaskView } from "../../shared/ipc";
@@ -7,6 +7,7 @@ import { api } from "../../shared/ipc";
 import { AgentIcon } from "../../shared/ui/AgentIcon";
 import { StatusDot } from "../../shared/ui/StatusDot";
 import { Tooltip } from "../../shared/ui/Tooltip";
+import { usePanel } from "../files/panel";
 import { useTasks } from "./tasks";
 
 const FINISHED = ["done", "failed", "closed"];
@@ -25,12 +26,43 @@ export function TaskBoard() {
 }
 
 function BatchGroup({ batch }: { batch: BatchView }) {
-  const [error, setError] = useState<string | null>(null);
   const finished = batch.tasks.filter((task) => FINISHED.includes(task.status)).length;
   const total = batch.tasks.length;
 
-  const allFinished = finished === total;
-  // Removing worktrees takes two clicks: the second one confirms.
+  return (
+    <section aria-label={t("tasksBatch", { batch: batch.id })}>
+      <div className="flex min-h-7 flex-wrap items-center gap-x-1.5 px-2 text-fg-subtle text-xs">
+        <h3 className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate">{t("tasksBatch", { batch: batch.id })}</span>
+          <span className="text-fg-subtle/70 tabular-nums">
+            {finished}/{total}
+          </span>
+        </h3>
+        <button
+          type="button"
+          onClick={() => usePanel.setState({ open: true, tab: "crew" })}
+          className="ml-auto h-6 truncate rounded-md px-1.5 transition-colors hover:bg-hover hover:text-fg"
+        >
+          {t("crewOpen")}
+        </button>
+        <CleanUpButton batch={batch.id} allFinished={finished === total} />
+      </div>
+      <div className="mx-2 mb-1 h-0.5 overflow-hidden rounded-full bg-hover">
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-300"
+          style={{ width: `${total === 0 ? 0 : (finished / total) * 100}%` }}
+        />
+      </div>
+      {batch.tasks.map((task) => (
+        <TaskRow key={task.id} task={task} />
+      ))}
+    </section>
+  );
+}
+
+/** Removing worktrees takes two clicks: the second one confirms. The error shows below it. */
+export function CleanUpButton({ batch, allFinished }: { batch: string; allFinished: boolean }) {
+  const [error, setError] = useState<string | null>(null);
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -43,7 +75,7 @@ function BatchGroup({ batch }: { batch: BatchView }) {
     setArmed(false);
     setError(null);
     api
-      .tasksClean(batch.id)
+      .tasksClean(batch)
       .catch((err) =>
         setError(
           Array.isArray(err)
@@ -58,39 +90,29 @@ function BatchGroup({ batch }: { batch: BatchView }) {
   };
 
   return (
-    <section aria-label={t("tasksBatch", { batch: batch.id })}>
-      <h3 className="flex h-7 items-center gap-1.5 px-2 text-fg-subtle text-xs">
-        <span className="truncate">{t("tasksBatch", { batch: batch.id })}</span>
-        <span className="text-fg-subtle/70 tabular-nums">
-          {finished}/{total}
-        </span>
-        <Tooltip label={t("tasksCleanUpHint")}>
-          <button
-            type="button"
-            onClick={cleanUp}
-            disabled={!allFinished}
-            className={`ml-auto flex h-6 items-center gap-1 rounded-md px-1.5 transition-colors hover:bg-hover disabled:pointer-events-none disabled:opacity-40 ${armed ? "text-danger" : "text-fg-subtle hover:text-fg"}`}
-          >
-            <Trash2 aria-hidden className="size-3" />
-            {armed ? t("tasksConfirmCleanUp") : t("tasksCleanUp")}
-          </button>
-        </Tooltip>
-      </h3>
-      <div className="mx-2 mb-1 h-0.5 overflow-hidden rounded-full bg-hover">
-        <div
-          className="h-full rounded-full bg-primary transition-[width] duration-300"
-          style={{ width: `${total === 0 ? 0 : (finished / total) * 100}%` }}
-        />
-      </div>
-      {error && <p className="whitespace-pre-wrap px-2 pb-1 text-danger text-xs">{error}</p>}
-      {batch.tasks.map((task) => (
-        <TaskRow key={task.id} task={task} />
-      ))}
-    </section>
+    <>
+      <Tooltip label={t("tasksCleanUpHint")}>
+        <button
+          type="button"
+          onClick={cleanUp}
+          disabled={!allFinished}
+          className={`flex h-6 items-center gap-1 rounded-md px-1.5 transition-colors hover:bg-hover disabled:pointer-events-none disabled:opacity-40 ${armed ? "text-danger" : "text-fg-subtle hover:text-fg"}`}
+        >
+          <Trash2 aria-hidden className="size-3" />
+          {armed ? t("tasksConfirmCleanUp") : t("tasksCleanUp")}
+        </button>
+      </Tooltip>
+      {error && (
+        <p role="alert" className="basis-full whitespace-pre-wrap pb-1 text-danger text-xs">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 
-function TaskRow({ task }: { task: TaskView }) {
+/** `extra` renders at the end of the row. */
+export function TaskRow({ task, extra }: { task: TaskView; extra?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const agent = useAgents((s) => s.list.find((a) => a.pane === task.pane));
   const done = useAgents((s) => s.done);
@@ -175,6 +197,7 @@ function TaskRow({ task }: { task: TaskView }) {
         ) : (
           <StatusDot status={status} />
         )}
+        {extra}
       </div>
       {open && detail && (
         <p className="line-clamp-4 whitespace-pre-wrap px-2 pb-2 pl-9 text-fg-muted text-xs">
@@ -194,6 +217,8 @@ function dotStatus(task: TaskView, live: AgentStatus | undefined): AgentStatus |
       return "failed";
     case "closed":
       return "idle";
+    case "checking":
+      return "working"; // the agent sits idle while Solace runs the checks
     default:
       return live ?? "working";
   }

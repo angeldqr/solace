@@ -17,6 +17,7 @@ import {
   Settings,
   SquarePlus,
   SquareX,
+  Users,
 } from "lucide-react";
 import { create } from "zustand";
 import type { MessageKey } from "../../shared/i18n";
@@ -172,6 +173,13 @@ export const commands: Command[] = [
     icon: GitCompare,
     keys: "Ctrl+Shift+G",
     run: () => togglePanel("changes"),
+  },
+  {
+    id: "toggle-crew",
+    title: "toggleCrew",
+    group: "groupPanels",
+    icon: Users,
+    run: () => togglePanel("crew"),
   },
   {
     id: "help",

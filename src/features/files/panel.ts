@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { SpaceId } from "../../shared/ipc";
 import { useSidebar } from "../spaces/sidebarWidth";
 
-export type PanelTab = "files" | "changes";
+export type PanelTab = "files" | "changes" | "crew";
 
 interface PanelState {
   open: boolean;

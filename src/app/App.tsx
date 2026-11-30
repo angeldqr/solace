@@ -1,4 +1,4 @@
-import { FolderOpen, GitCompare, PanelRight, SquareTerminal } from "lucide-react";
+import { FolderOpen, GitCompare, PanelRight, SquareTerminal, Users } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { CommandPalette } from "../features/commands/CommandPalette";
 import {
@@ -9,11 +9,13 @@ import {
   runCommand,
   togglePalette,
 } from "../features/commands/commands";
-import { togglePanel, usePanel } from "../features/files/panel";
+import { type PanelTab, togglePanel, usePanel } from "../features/files/panel";
 import { useHelp } from "../features/help/help";
 import { useSettingsDialog } from "../features/settings/dialog";
 import { setPreviewCss, updateSettings } from "../features/settings/settings";
 import { Sidebar } from "../features/spaces/Sidebar";
+import { openQuestions } from "../features/tasks/crew";
+import { useTasks } from "../features/tasks/tasks";
 import { PaneTree } from "../features/terminals/PaneTree";
 import { setKeyInterceptor } from "../features/terminals/registry";
 import { TabBar } from "../features/terminals/TabBar";
@@ -151,10 +153,17 @@ export function App() {
 /** Herdr-style switches for the right panel, next to the window controls. */
 function PanelToggles() {
   const { open, tab, changes } = usePanel();
-  const button = (which: "files" | "changes", shortcut: string, icon: React.ReactNode) => {
+  const batches = useTasks((s) => s.batches);
+  const questions = openQuestions(batches);
+  const button = (which: PanelTab, shortcut: string | undefined, icon: React.ReactNode) => {
     const active = open && tab === which;
     return (
-      <Tooltip label={t(which === "files" ? "toggleFiles" : "toggleChanges")} shortcut={shortcut}>
+      <Tooltip
+        label={t(
+          ({ files: "toggleFiles", changes: "toggleChanges", crew: "toggleCrew" } as const)[which],
+        )}
+        shortcut={shortcut}
+      >
         <button
           type="button"
           aria-pressed={active}
@@ -172,6 +181,12 @@ function PanelToggles() {
               {changes}
             </span>
           )}
+          {which === "crew" && questions > 0 && (
+            <span className="rounded-full bg-primary/20 px-1.5 text-2xs text-fg tabular-nums">
+              {questions}
+              <span className="sr-only"> {t("crewNeedsYou")}</span>
+            </span>
+          )}
         </button>
       </Tooltip>
     );
@@ -181,6 +196,8 @@ function PanelToggles() {
       <UsageButton />
       {button("files", "Ctrl+Shift+B", <PanelRight aria-hidden />)}
       {button("changes", "Ctrl+Shift+G", <GitCompare aria-hidden />)}
+      {(batches.length > 0 || (open && tab === "crew")) &&
+        button("crew", undefined, <Users aria-hidden />)}
     </div>
   );
 }

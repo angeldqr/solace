@@ -114,9 +114,39 @@ export const api = {
   tasksGet: () => invoke<BatchView[]>("tasks_get"),
   /** Rejects with a message, or with the worktrees that could not be removed. */
   tasksClean: (batch: string) => invoke("tasks_clean", { batch }),
+  taskReply: (task: string, text: string) => invoke("task_reply", { task, text }),
+  /** `kind` null lets Solace pick the agent with the most room left. */
+  tasksRetry: (task: string, kind: string | null) => invoke("tasks_retry", { task, kind }),
+  tasksReview: (batch: string) => invoke("tasks_review", { batch }),
 };
 
-export type TaskStatus = "starting" | "running" | "done" | "failed" | "closed";
+export type TaskStatus = "starting" | "running" | "checking" | "done" | "failed" | "closed";
+
+export type CrewEventKind =
+  | "started"
+  | "checking"
+  | "checksFailed"
+  | "done"
+  | "failed"
+  | "closed"
+  | "leadGone"
+  | "asked"
+  | "replied"
+  | "limit"
+  | "retried"
+  | "review";
+
+/** One line of a batch's activity thread. `text`: the question, the answer, the first error line,
+ * the notice, the previous agent kind (retried), the new batch id (review) or the reset text. */
+export interface CrewEvent {
+  /** Unix ms. */
+  at: number;
+  task: string | null;
+  /** Catalog id of the agent involved, e.g. "claude". */
+  agent: string | null;
+  kind: CrewEventKind;
+  text: string | null;
+}
 
 export interface TaskView {
   id: string;
@@ -140,6 +170,12 @@ export interface TaskView {
   checks: boolean | null;
   /** Other tasks of the batch that changed the same files. */
   conflicts: { task: string; files: string[] }[];
+  /** What the worker asked the user and is still waiting on. */
+  question: string | null;
+  /** 1 for the first run; grows with each retry. */
+  attempt: number;
+  /** The worker ran out of usage and can be retried elsewhere. */
+  limited: boolean;
 }
 
 /** What one `solace tasks start` launched. */
@@ -150,6 +186,10 @@ export interface BatchView {
   base: string | null;
   createdAt: number;
   tasks: TaskView[];
+  /** Oldest first. */
+  events: CrewEvent[];
+  /** News for the lead is waiting for its prompt to be free. */
+  held: boolean;
 }
 
 export interface PresenceActivity {
