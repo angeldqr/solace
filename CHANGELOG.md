@@ -2,7 +2,7 @@
 
 Todas las versiones publicadas de Solace. Las notas completas de cada una están en [GitHub Releases](https://github.com/angeldqr/solace/releases).
 
-## Sin publicar
+## 1.3.0 — 2026-11-30
 
 **Novedades**
 
@@ -17,6 +17,14 @@ Todas las versiones publicadas de Solace. Las notas completas de cada una están
 **Correcciones**
 
 - Los agentes arrancan con su primer encargo en la propia línea de comandos (Claude, Codex, Antigravity, OpenCode, Copilot, Cursor): Antigravity ya no pierde el primer encargo.
+- Un aviso al agente central ya no puede enviar un mensaje tuyo a medio escribir: espera a que lo envíes o lo borres.
+- Si falta el CLI de una tarea, `solace tasks start` lo dice al momento en vez de esperar 10 minutos.
+- `--kind auto` ya no elige un CLI instalado del que no hay datos de uso (puede que ni hayas iniciado sesión) mientras otro tenga margen.
+- Un fallo interno ya no deja Solace sin responder hasta reiniciarlo.
+
+**Conocido**
+
+- Si tienes activo el servicio en segundo plano de OpenCode, la carpeta del worktree de una tarea de OpenCode puede quedar en uso hasta que ese servicio se cierre. «Limpiar» te lo avisa; la rama siempre se conserva.
 
 ## 1.2.0 — 2026-11-28
 
