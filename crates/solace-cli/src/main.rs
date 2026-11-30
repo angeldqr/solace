@@ -31,7 +31,7 @@ enum Command {
     /// Parallel tasks: start a batch of worker agents, wait for them, clean up.
     #[command(subcommand)]
     Tasks(TasksCommand),
-    /// For a worker agent: report that its task is finished.
+    /// For a worker agent: report that its task is finished, or ask a question.
     #[command(subcommand)]
     Task(TaskCommand),
     /// Print the agent skill, or install it for Claude Code with `solace skill install`.
@@ -155,10 +155,27 @@ enum TasksCommand {
     List { batch: Option<String> },
     /// Close a batch's panes and remove its worktrees; branches are kept.
     Clean {
-        batch: String,
+        batch: Option<String>,
         /// Remove worktrees even with uncommitted changes.
         #[arg(long)]
         force: bool,
+        /// Instead of a batch: remove the worktree folders no task owns any more.
+        #[arg(long, conflicts_with = "batch")]
+        orphans: bool,
+    },
+    /// Continue a stopped task in a new pane with another CLI; its branch and folder carry on.
+    Retry {
+        task: String,
+        /// The CLI to continue with, or "auto" for the other one with the most room left.
+        #[arg(long, default_value = "auto")]
+        kind: String,
+    },
+    /// Have other CLIs review the finished tasks of a batch (default: your newest) and fix what is wrong.
+    Review {
+        batch: Option<String>,
+        /// The reviewing CLI, or "auto" for one other than each task's author.
+        #[arg(long, default_value = "auto")]
+        kind: String,
     },
 }
 
@@ -178,6 +195,10 @@ enum TaskCommand {
         #[arg(long)]
         no_changes: bool,
     },
+    /// Ask the lead or the user something you can't decide; end your turn, the answer is typed to you.
+    Ask { question: String },
+    /// For the lead: answer a worker's question.
+    Reply { task: String, text: String },
 }
 
 /// The tasks for `tasks start`: from the file, else from piped stdin.
@@ -290,11 +311,32 @@ fn request(command: Command) -> Result<Request, String> {
             from: caller_pane(),
             timeout_secs: 0,
         },
-        Command::Tasks(TasksCommand::Clean { batch, force }) => Request::TasksClean {
+        Command::Tasks(TasksCommand::Clean {
             batch,
             force,
+            orphans,
+        }) => Request::TasksClean {
+            batch,
+            force,
+            orphans,
             from: caller_pane(),
         },
+        Command::Tasks(TasksCommand::Retry { task, kind }) => Request::TasksRetry {
+            task,
+            kind: Some(kind),
+            from: caller_pane(),
+        },
+        Command::Tasks(TasksCommand::Review { batch, kind }) => Request::TasksReview {
+            batch,
+            kind: Some(kind),
+            from: caller_pane(),
+        },
+        Command::Task(TaskCommand::Ask { question }) => Request::TaskAsk {
+            task: task_env()?,
+            pane: caller_pane(),
+            question,
+        },
+        Command::Task(TaskCommand::Reply { task, text }) => Request::TaskReply { task, text },
         Command::Task(TaskCommand::Done {
             summary,
             summary_file,

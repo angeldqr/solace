@@ -178,6 +178,23 @@ pub fn used_percent(state: &AppState, kind: &str) -> Option<f64> {
     fullest(&state.usage.providers.get(kind)?.limits, now_secs())
 }
 
+/// Whether a provider has no usage left: `Some` when its fullest limit is at 100%, holding when the
+/// latest of those windows resets (unix seconds, `None` if unknown). Only for agents with a meter.
+pub fn quota_out(state: &AppState, kind: &str) -> Option<Option<u64>> {
+    out_of_quota(&state.usage.providers.get(kind)?.limits, now_secs())
+}
+
+// shortcut: Antigravity buckets use the latest reset, not the first that frees room.
+fn out_of_quota(limits: &[Limit], now: u64) -> Option<Option<u64>> {
+    if fullest(limits, now)? < 100.0 {
+        return None;
+    }
+    let full = limits
+        .iter()
+        .filter(|l| l.used_percent >= 100.0 && l.resets_at.is_none_or(|at| at > now));
+    Some(full.filter_map(|l| l.resets_at).max())
+}
+
 /// Windows with a length all apply, so the fullest counts. Labelled buckets (Antigravity's model
 /// families) are alternatives: the CLI still has room while one of them does.
 fn fullest(limits: &[Limit], now: u64) -> Option<f64> {
@@ -500,5 +517,25 @@ mod tests {
         assert_eq!(fullest(&mixed, 10), Some(60.0));
         let stale = [limit(90.0, None, Some(5)), limit(20.0, None, None)];
         assert_eq!(fullest(&stale, 10), Some(20.0));
+    }
+
+    #[test]
+    fn out_of_quota_needs_every_alternative_full_and_names_the_reset() {
+        let plain = [limit(100.0, None, Some(500)), limit(40.0, None, Some(900))];
+        assert_eq!(out_of_quota(&plain, 10), Some(Some(500)));
+        let open_bucket = [
+            limit(100.0, Some("a"), Some(500)),
+            limit(30.0, Some("b"), None),
+        ];
+        assert_eq!(out_of_quota(&open_bucket, 10), None);
+        let all_full = [
+            limit(100.0, Some("a"), Some(500)),
+            limit(100.0, Some("b"), Some(700)),
+        ];
+        assert_eq!(out_of_quota(&all_full, 10), Some(Some(700)));
+        // Its window has reset since the report, and nothing else is known.
+        assert_eq!(out_of_quota(&[limit(100.0, None, Some(5))], 10), None);
+        assert_eq!(out_of_quota(&[limit(100.0, None, None)], 10), Some(None));
+        assert_eq!(out_of_quota(&[], 10), None);
     }
 }

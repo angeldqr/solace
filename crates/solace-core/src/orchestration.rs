@@ -97,11 +97,15 @@ pub enum Request {
         from: Option<PaneId>,
         timeout_secs: u64,
     },
-    /// Closes a batch's panes and removes its worktrees; the branches stay.
+    /// Closes a batch's panes and removes its worktrees; the branches stay. `orphans` instead
+    /// removes the worktree folders no task owns any more (left by a crash or an earlier session).
     #[serde(rename = "tasks.clean")]
     TasksClean {
-        batch: String,
+        #[serde(default)]
+        batch: Option<String>,
         force: bool,
+        #[serde(default)]
+        orphans: bool,
         /// The pane that asked: never closed by the clean-up.
         #[serde(default)]
         from: Option<PaneId>,
@@ -116,6 +120,33 @@ pub enum Request {
         /// A review that found nothing to fix: no commits is fine, uncommitted changes are not.
         #[serde(default)]
         no_changes: bool,
+    },
+    /// From a worker: a question only the lead or the user can answer.
+    #[serde(rename = "task.ask")]
+    TaskAsk {
+        task: String,
+        pane: Option<PaneId>,
+        question: String,
+    },
+    /// From the lead: the answer to a worker's question, typed into its pane.
+    #[serde(rename = "task.reply")]
+    TaskReply { task: String, text: String },
+    /// Continues a stopped task in a new pane with another CLI (`auto`: the one with most room).
+    #[serde(rename = "tasks.retry")]
+    TasksRetry {
+        task: String,
+        #[serde(default)]
+        kind: Option<String>,
+        from: Option<PaneId>,
+    },
+    /// Starts a cross review: another CLI reads each finished task's branch and fixes real problems.
+    #[serde(rename = "tasks.review")]
+    TasksReview {
+        #[serde(default)]
+        batch: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+        from: Option<PaneId>,
     },
     /// From an agent's status line (Claude Code's carries the rate limits): the raw status JSON.
     #[serde(rename = "usage.report")]
@@ -206,6 +237,24 @@ mod tests {
                 r#"{"method":"tasks.clean","params":{"batch":"b1","force":false}}"#,
                 true,
             ),
+            (
+                r#"{"method":"tasks.clean","params":{"force":true,"orphans":true}}"#,
+                true,
+            ),
+            (
+                r#"{"method":"task.ask","params":{"task":"b1-1","pane":null,"question":"q"}}"#,
+                true,
+            ),
+            (
+                r#"{"method":"task.reply","params":{"task":"b1-1","text":"a"}}"#,
+                true,
+            ),
+            (
+                r#"{"method":"tasks.retry","params":{"task":"b1-1","from":null}}"#,
+                true,
+            ),
+            (r#"{"method":"tasks.review","params":{"from":3}}"#, true),
+            (r#"{"method":"task.ask","params":{"task":"b1-1"}}"#, false),
             (
                 r#"{"method":"task.done","params":{"task":"b1-1","pane":null,"summary":"s","failed":true}}"#,
                 true,

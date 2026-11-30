@@ -62,10 +62,12 @@ fn bind(mut request: Request, pane: PaneId) -> Result<Request> {
         Request::AgentStart { from, .. }
         | Request::TasksStart { from, .. }
         | Request::TasksWait { from, .. }
-        | Request::TasksClean { from, .. } => claim(from, pane)?,
-        Request::TaskDone { pane: named, .. } | Request::UsageReport { pane: named, .. } => {
-            claim(named, pane)?
-        }
+        | Request::TasksClean { from, .. }
+        | Request::TasksRetry { from, .. }
+        | Request::TasksReview { from, .. } => claim(from, pane)?,
+        Request::TaskDone { pane: named, .. }
+        | Request::TaskAsk { pane: named, .. }
+        | Request::UsageReport { pane: named, .. } => claim(named, pane)?,
         Request::AgentReport { pane: named, .. } if *named != pane => {
             return Err(format!(
                 "SOLACE_PANE_ID ({}) does not match this pane",
@@ -78,16 +80,17 @@ fn bind(mut request: Request, pane: PaneId) -> Result<Request> {
 }
 
 /// A task's worker may report and look, nothing more: it must not drive the user's panes or
-/// start agents. `task.done` is only for its own task.
+/// start agents. `task.done` and `task.ask` are only for its own task.
 fn authorize(request: &Request, caller: &Caller) -> Result<()> {
     let Some(own) = &caller.task else {
         return Ok(());
     };
     match request {
-        Request::TaskDone { task, .. } if task != own => {
-            Err(format!("you may only finish your own task ({own})"))
+        Request::TaskDone { task, .. } | Request::TaskAsk { task, .. } if task != own => {
+            Err(format!("you may only report on your own task ({own})"))
         }
         Request::TaskDone { .. }
+        | Request::TaskAsk { .. }
         | Request::AgentReport { .. }
         | Request::UsageReport { .. }
         | Request::PaneList
@@ -230,7 +233,29 @@ fn dispatch(app: &AppHandle, request: Request, caller: &Caller) -> Response {
             from,
             Duration::from_secs(timeout_secs).min(MAX_WAIT),
         ),
-        Request::TasksClean { batch, force, from } => crate::tasks::clean(app, &batch, force, from),
+        Request::TasksClean {
+            batch,
+            force,
+            orphans,
+            from,
+        } => match (batch, orphans) {
+            (Some(batch), false) => crate::tasks::clean(app, &batch, force, from),
+            (None, true) => crate::tasks::clean_orphans(app, from, force),
+            (Some(_), true) => Err("--orphans takes no batch id".into()),
+            (None, false) => Err("give a batch id, or --orphans".into()),
+        },
+        Request::TaskAsk {
+            task,
+            pane,
+            question,
+        } => crate::tasks::ask(app, &task, pane, &question),
+        Request::TaskReply { task, text } => crate::tasks::reply(app, &task, &text, false),
+        Request::TasksRetry { task, kind, from } => {
+            crate::tasks::retry(app, &task, kind.as_deref(), from)
+        }
+        Request::TasksReview { batch, kind, from } => {
+            crate::tasks::review(app, batch.as_deref(), kind.as_deref(), from)
+        }
         Request::TaskDone {
             task,
             pane,
@@ -818,6 +843,37 @@ mod tests {
         assert!(authorize(&Request::PaneList, &worker("b1-1")).is_ok());
         assert!(authorize(&done("b1-1"), &worker("b1-1")).is_ok());
         assert!(authorize(&done("b1-2"), &worker("b1-1")).is_err());
+        let ask = |task: &str| Request::TaskAsk {
+            task: task.into(),
+            pane: None,
+            question: "q".into(),
+        };
+        assert!(authorize(&ask("b1-1"), &worker("b1-1")).is_ok());
+        assert!(authorize(&ask("b1-2"), &worker("b1-1")).is_err());
+        let reply = Request::TaskReply {
+            task: "b1-1".into(),
+            text: "a".into(),
+        };
+        let retry = Request::TasksRetry {
+            task: "b1-1".into(),
+            kind: None,
+            from: None,
+        };
+        let review = Request::TasksReview {
+            batch: None,
+            kind: None,
+            from: None,
+        };
+        let clean = Request::TasksClean {
+            batch: None,
+            force: false,
+            orphans: true,
+            from: None,
+        };
+        for denied in [reply, retry, review, clean] {
+            assert!(authorize(&denied, &worker("b1-1")).is_err());
+            assert!(authorize(&denied, &lead).is_ok());
+        }
     }
 
     #[test]

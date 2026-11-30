@@ -147,7 +147,8 @@ pub fn worker_prompt(id: &str, spec: &TaskSpec, tree: Option<Tree>) -> String {
          You may search more with `npx -y skills find <keywords>`, but DO NOT install anything: list useful ones in your summary with their `npx skills add <source>` command.\n\
          Don't start other agents or Solace tasks.\n\
          When finished run: solace task done --summary '<what you did, files, how to verify>' (for a long summary or one with single quotes, write it to a file and use --summary-file <path>). \
-         If you can't finish: add --failed and explain.\n\n\
+         If you can't finish: add --failed and explain.\n\
+         If you need a decision only the lead or the user can make, run solace task ask \"<question>\" and end your turn; the answer is typed into this pane.\n\n\
          Task:\n{prompt}",
         title = spec.title,
         prompt = spec.prompt,
@@ -167,6 +168,27 @@ pub fn pick_kind(lead: &str, candidates: &[(&str, Option<f64>)]) -> String {
         .or_else(|| candidates.iter().find(|c| score(c) == best).map(|c| c.0))
         .unwrap_or(lead)
         .to_string()
+}
+
+/// What a retried worker is told on top of its task: where the last attempt left off. `base` is the
+/// commit the worktree started from, `None` in a shared folder (no commits to read).
+pub fn retry_note(attempt: u32, previous: &str, why: &str, base: Option<&str>) -> String {
+    let start = match base {
+        Some(base) => format!(
+            "Its commits are on your branch and any uncommitted changes are still in your folder. Start with git status and git log --oneline {base}..HEAD, keep what is good and finish the task."
+        ),
+        None => "Its changes are still in the folder. Look at what it left, keep what is good and finish the task.".into(),
+    };
+    format!(
+        "\n\nThis is attempt {attempt}. The previous attempt, by {previous}, stopped: {why}. {start}"
+    )
+}
+
+/// The task a reviewer gets for another agent's finished branch (`base` is where that branch started).
+pub fn review_prompt(title: &str, task: &str, base: &str) -> String {
+    format!(
+        "Review another agent's work on this branch. Its task was \"{title}\":\n{task}\n\nRead the commits since {base}: git log --oneline {base}..HEAD and git diff {base}..HEAD. Look for bugs, security problems, missing tests and anything that doesn't do what the task asked. Fix real problems with small commits on this branch and leave what works alone. Report with solace task done; if nothing needed fixing, add --no-changes."
+    )
 }
 
 /// The commands that must pass before a task counts as done. `.solace/checks.toml` in the
@@ -317,6 +339,24 @@ pub fn ended_line(id: &str, kind: &str, title: &str, why: &str) -> String {
     )
 }
 
+/// The notice for the lead when a worker asks a question only it or the user can answer.
+pub fn asked_line(id: &str, kind: &str, title: &str, question: &str) -> String {
+    format!(
+        "Task {id} ({kind}, \"{title}\") asks: {question}\nAnswer with: solace task reply {id} \"<answer>\""
+    )
+}
+
+/// The notice for the lead when a worker's CLI is out of usage. Solace moves nothing by itself.
+pub fn limit_line(id: &str, kind_name: &str, title: &str, resets_in: Option<Duration>) -> String {
+    let reset = resets_in.map_or(String::new(), |d| {
+        let mins = d.as_secs() / 60;
+        format!(", resets in {}h {}m", mins / 60, mins % 60)
+    });
+    format!(
+        "Task {id} ({kind_name}, \"{title}\") may be stuck: {kind_name} is out of usage{reset}. Solace moves nothing by itself; to continue it with another CLI run: solace tasks retry {id} --kind auto"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +481,7 @@ mod tests {
             "npx -y skills find",
             "do the thing",
             "solace task done --summary '",
+            "solace task ask",
             "--summary-file",
         ] {
             assert!(p.contains(needle), "{needle} missing from {p}");
@@ -531,6 +572,38 @@ mod tests {
             ended_line("b7-2", "codex", "Fix it", "agent exited"),
             "Task b7-2 (codex, \"Fix it\") stopped: agent exited. Its branch keeps any commits; to continue it with another CLI run: solace tasks retry b7-2 --kind auto"
         );
+    }
+
+    #[test]
+    fn questions_limits_retries_and_reviews_read_as_instructions() {
+        assert_eq!(
+            asked_line("b7-1", "codex", "Fix it", "which db?"),
+            "Task b7-1 (codex, \"Fix it\") asks: which db?\nAnswer with: solace task reply b7-1 \"<answer>\""
+        );
+        assert_eq!(
+            limit_line(
+                "b7-1",
+                "Codex",
+                "Fix it",
+                Some(Duration::from_secs(3 * 3600 + 125))
+            ),
+            "Task b7-1 (Codex, \"Fix it\") may be stuck: Codex is out of usage, resets in 3h 2m. Solace moves nothing by itself; to continue it with another CLI run: solace tasks retry b7-1 --kind auto"
+        );
+        assert!(!limit_line("b7-1", "Codex", "t", None).contains("resets in"));
+        let note = retry_note(2, "codex", "out of usage", Some("abc123"));
+        assert_eq!(
+            note,
+            "\n\nThis is attempt 2. The previous attempt, by codex, stopped: out of usage. Its commits are on your branch and any uncommitted changes are still in your folder. Start with git status and git log --oneline abc123..HEAD, keep what is good and finish the task."
+        );
+        assert!(!retry_note(2, "codex", "x", None).contains("git log"));
+        let p = review_prompt("Fix it", "do the thing", "abc123");
+        for needle in [
+            "\"Fix it\":\ndo the thing",
+            "git diff abc123..HEAD",
+            "--no-changes",
+        ] {
+            assert!(p.contains(needle), "{needle} missing from {p}");
+        }
     }
 
     #[test]

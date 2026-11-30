@@ -10,8 +10,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use solace_core::agents::{AgentDef, AgentState, catalog};
 use solace_core::tasks::{
-    TaskSpec, TaskStatus, Tree, Wake, batch_id, branch, ended_line, pick_kind, untold, validate,
-    wake, wake_line, wake_text, worker_prompt,
+    TaskSpec, TaskStatus, Tree, Wake, asked_line, batch_id, branch, ended_line, limit_line,
+    pick_kind, retry_note, review_prompt, untold, validate, wake, wake_line, wake_text,
+    worker_prompt,
 };
 use solace_core::terminals::PaneId;
 use solace_infra::git;
@@ -22,7 +23,7 @@ use crate::agents::agent_in;
 use crate::orchestration::{
     Launched, close, focused_pane, launch, open_pane, wait_until, with_state,
 };
-use crate::usage::used_percent;
+use crate::usage::{quota_out, used_percent};
 use crate::{AppState, Shared};
 
 type Result<T = Value> = std::result::Result<T, String>;
@@ -34,6 +35,10 @@ const SUMMARY_MAX: usize = 4000;
 const AGENT_GONE_AFTER: Duration = Duration::from_secs(20);
 /// How long to wait for a closed pane's processes to let go of their worktree.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
+const QUESTION_MAX: usize = 2000;
+/// The CLIs whose usage Solace reads, so `auto` can tell which has room.
+// shortcut: only CLIs with a usage meter compete; others must be named, add them when they get meters.
+const METERED: [&str; 5] = ["claude", "codex", "antigravity", "kimi", "opencode"];
 
 pub struct Batch {
     id: String,
@@ -41,6 +46,8 @@ pub struct Batch {
     /// The repository's top folder; `None` when the workers share a plain folder.
     top: Option<PathBuf>,
     wsl: bool,
+    /// The folder the batch was started in: where a retried task of a shared batch works.
+    folder: PathBuf,
     base: Option<String>,
     created: u64,
     tasks: Vec<Task>,
@@ -63,8 +70,6 @@ pub struct Event {
     text: Option<String>,
 }
 
-// Asked, Replied, Limit, Retried and Review are recorded by the cross-agent commands that follow.
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EventKind {
@@ -98,6 +103,8 @@ fn record(events: &mut Vec<Event>, task: Option<&Task>, kind: EventKind, text: O
 pub struct Task {
     id: String,
     title: String,
+    /// The spec's prompt as given: a retry hands it to the next CLI.
+    prompt: String,
     kind: &'static str,
     /// `None` when its pane could not be opened.
     pane: Option<PaneId>,
@@ -119,6 +126,12 @@ pub struct Task {
     conflicts: Vec<Conflict>,
     /// Lines waiting to be typed into the worker's pane once its agent is idle.
     outbox: Vec<String>,
+    /// What the worker asked and nobody has answered yet.
+    question: Option<String>,
+    /// 1 at start, one more for each retry.
+    attempt: u32,
+    /// Its CLI is out of usage, so it may be stuck.
+    limited: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -145,6 +158,9 @@ pub struct TaskView {
     since: u64,
     checks: Option<bool>,
     conflicts: Vec<Conflict>,
+    question: Option<String>,
+    attempt: u32,
+    limited: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -199,6 +215,9 @@ fn task_view(s: &AppState, t: &Task) -> TaskView {
         since: t.since,
         checks: t.checks,
         conflicts: t.conflicts.clone(),
+        question: t.question.clone(),
+        attempt: t.attempt,
+        limited: t.limited,
     }
 }
 
@@ -225,6 +244,8 @@ pub fn observe(s: &mut AppState) -> bool {
         .filter_map(|t| t.pane)
         .filter(|p| agent_in(s, *p).is_some())
         .collect();
+    let quota: Vec<(&str, Option<Option<u64>>)> =
+        METERED.iter().map(|k| (*k, quota_out(s, k))).collect();
     let mut changed = false;
     for b in &mut s.batches {
         for t in &mut b.tasks {
@@ -241,6 +262,18 @@ pub fn observe(s: &mut AppState) -> bool {
             }
             changed |= gone != t.gone;
             t.gone = gone;
+            // shortcut: a limit is known only as fresh as each meter (Codex 30 s, Kimi/OpenCode 5 min, none for qwen/copilot/cursor/amp).
+            let active = matches!(t.status, TaskStatus::Starting | TaskStatus::Running);
+            let out = quota
+                .iter()
+                .find(|q| active && q.0 == t.kind)
+                .and_then(|q| q.1);
+            if out.is_some() && !t.limited {
+                let reset = out.flatten().map(|at| at.to_string());
+                record(&mut b.events, Some(t), EventKind::Limit, reset);
+            }
+            changed |= out.is_some() != t.limited;
+            t.limited = out.is_some();
         }
     }
     changed
@@ -254,35 +287,70 @@ pub struct Wakes {
     pub changed: bool,
 }
 
-/// What the lead should hear about a batch right now, keyed so each is told once: every task
-/// finished, or else each worker that stopped without reporting.
+/// Why a worker stopped, in the first line that says.
+fn why_stopped(t: &Task) -> String {
+    let line = |text: &Option<String>| {
+        text.as_deref()
+            .and_then(|x| x.lines().find(|l| !l.trim().is_empty()))
+            .map(str::to_string)
+    };
+    line(&t.summary)
+        .or_else(|| line(&t.error))
+        .unwrap_or_else(|| {
+            if t.limited {
+                "its CLI ran out of usage".into()
+            } else {
+                "its agent exited before reporting".into()
+            }
+        })
+}
+
+/// What the lead should hear about a batch right now, keyed so each is told once: the questions
+/// and usage limits of tasks still going, then every task finished, or else each worker that
+/// stopped without reporting.
 fn facts(s: &AppState, b: &Batch) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for t in b.tasks.iter().filter(|t| !status_of(s, t).finished()) {
+        if let Some(question) = &t.question {
+            let line = asked_line(&t.id, t.kind, &t.title, question);
+            out.push((format!("ask:{}:{question}", t.id), line));
+        }
+        if t.limited {
+            let resets_in = quota_out(s, t.kind)
+                .flatten()
+                .map(|at| Duration::from_secs(at.saturating_sub(now_ms() / 1000)));
+            let line = limit_line(&t.id, kind_name(t.kind), &t.title, resets_in);
+            out.push((format!("limit:{}:{}", t.id, t.kind), line));
+        }
+    }
     if b.tasks.iter().all(|t| status_of(s, t).finished()) {
         let done = b
             .tasks
             .iter()
             .filter(|t| status_of(s, t) == TaskStatus::Done)
             .count();
-        return vec![("all".into(), wake_line(&b.id, done, b.tasks.len()))];
+        out.push(("all".into(), wake_line(&b.id, done, b.tasks.len())));
+        return out;
     }
-    b.tasks
+    out.extend(
+        b.tasks
+            .iter()
+            .filter(|t| matches!(status_of(s, t), TaskStatus::Failed | TaskStatus::Closed))
+            .map(|t| {
+                (
+                    format!("end:{}", t.id),
+                    ended_line(&t.id, t.kind, &t.title, &why_stopped(t)),
+                )
+            }),
+    );
+    out
+}
+
+fn kind_name(kind: &'static str) -> &'static str {
+    catalog()
         .iter()
-        .filter(|t| matches!(status_of(s, t), TaskStatus::Failed | TaskStatus::Closed))
-        .map(|t| {
-            let line = |text: &Option<String>| {
-                text.as_deref()
-                    .and_then(|x| x.lines().find(|l| !l.trim().is_empty()))
-                    .map(str::to_string)
-            };
-            let why = line(&t.summary)
-                .or_else(|| line(&t.error))
-                .unwrap_or_else(|| "its agent exited before reporting".into());
-            (
-                format!("end:{}", t.id),
-                ended_line(&t.id, t.kind, &t.title, &why),
-            )
-        })
-        .collect()
+        .find(|a| a.id == kind)
+        .map_or(kind, |a| a.name.as_str())
 }
 
 /// Whether the user may be mid-message in `pane`.
@@ -420,30 +488,64 @@ pub fn tasks_clean(app: AppHandle, batch: String) -> std::result::Result<(), Val
     }
 }
 
-/// The kind with the most room left among the agents that are installed and whose usage is read.
-fn auto_kind(s: &AppState, lead: &'static str, wsl: bool) -> &'static str {
-    let mut candidates: Vec<(&str, Option<f64>)> = Vec::new();
-    for kind in ["claude", "codex"] {
+/// The kind with the most room left among the installed agents whose usage is read, `exclude`d
+/// ones aside. The lead's own kind competes too (and wins ties); `None` when nothing is left.
+fn auto_kind(
+    s: &AppState,
+    lead: &'static str,
+    wsl: bool,
+    exclude: &[&str],
+) -> Option<&'static str> {
+    let mut candidates: Vec<(&'static str, Option<f64>)> = METERED
+        .iter()
+        .copied()
+        .filter(|kind| !exclude.contains(kind))
         // Under WSL the agents live in the distro, where the Windows PATH can't tell.
-        let installed = kind == lead
-            || (!wsl
-                && catalog()
-                    .iter()
-                    .find(|a| a.id == kind)
-                    .and_then(AgentDef::command)
-                    .is_some_and(solace_infra::system::on_path));
-        if installed {
-            candidates.push((kind, used_percent(s, kind)));
-        }
-    }
-    if !candidates.iter().any(|c| c.0 == lead) {
+        .filter(|kind| {
+            *kind == lead
+                || (!wsl
+                    && catalog()
+                        .iter()
+                        .find(|a| a.id == *kind)
+                        .and_then(AgentDef::command)
+                        .is_some_and(solace_infra::system::on_path))
+        })
+        .map(|kind| (kind, used_percent(s, kind)))
+        .collect();
+    if !exclude.contains(&lead) && !candidates.iter().any(|c| c.0 == lead) {
         candidates.push((lead, used_percent(s, lead)));
     }
     let picked = pick_kind(lead, &candidates);
-    candidates
+    candidates.iter().find(|c| c.0 == picked).map(|c| c.0)
+}
+
+/// The catalog entry for `want`, which must be installed (the Windows PATH can't tell under WSL).
+fn agent_def(want: &str, wsl: bool) -> Result<&'static AgentDef> {
+    let def = catalog()
         .iter()
-        .find(|c| c.0 == picked)
-        .map_or(lead, |c| c.0)
+        .find(|a| a.id == want && a.command().is_some())
+        .ok_or_else(|| {
+            let ids: Vec<&str> = catalog().iter().map(|a| a.id.as_str()).collect();
+            format!(
+                "unknown agent kind {want:?}; use one of: auto, {}",
+                ids.join(", ")
+            )
+        })?;
+    if !wsl && !def.command().is_some_and(solace_infra::system::on_path) {
+        return Err(format!(
+            "{want} is not installed: its command {:?} is not on PATH",
+            def.command().unwrap_or_default()
+        ));
+    }
+    Ok(def)
+}
+
+fn is_wsl(s: &AppState) -> bool {
+    s.settings
+        .shell
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("wsl"))
 }
 
 struct Context {
@@ -476,37 +578,17 @@ fn context(
         .ok_or("unknown pane")?
         .to_path_buf();
     let lead_kind = agent_in(s, lead).map_or("claude", |(id, _)| id);
-    let wsl = s
-        .settings
-        .shell
-        .as_ref()
-        .and_then(|p| p.file_stem())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("wsl"));
+    let wsl = is_wsl(s);
     let default = kind.unwrap_or(lead_kind);
     let mut kinds = Vec::new();
     for spec in specs {
         let want = spec.kind.as_deref().unwrap_or(default);
         let want = if want == "auto" {
-            auto_kind(s, lead_kind, wsl)
+            auto_kind(s, lead_kind, wsl, &[]).unwrap_or(lead_kind)
         } else {
             want
         };
-        let def = catalog()
-            .iter()
-            .find(|a| a.id == want && a.command().is_some())
-            .ok_or_else(|| {
-                let ids: Vec<&str> = catalog().iter().map(|a| a.id.as_str()).collect();
-                format!(
-                    "unknown agent kind {want:?}; use one of: auto, {}",
-                    ids.join(", ")
-                )
-            })?;
-        if !wsl && !def.command().is_some_and(solace_infra::system::on_path) {
-            return Err(format!(
-                "{want} is not installed: its command {:?} is not on PATH",
-                def.command().unwrap_or_default()
-            ));
-        }
+        let def = agent_def(want, wsl)?;
         kinds.push(def);
     }
     let mut secs = now_ms() / 1000;
@@ -651,6 +733,7 @@ pub fn start(
         tasks.push(Task {
             id,
             title: specs[i].title.trim().to_string(),
+            prompt: specs[i].prompt.clone(),
             kind: ctx.kinds[i].id.as_str(),
             pane,
             branch: branches[i].clone(),
@@ -667,6 +750,9 @@ pub fn start(
             checks: None,
             conflicts: Vec::new(),
             outbox: Vec::new(),
+            question: None,
+            attempt: 1,
+            limited: false,
             seen: None,
             gone: false,
         });
@@ -711,6 +797,7 @@ pub fn start(
             lead: Some(ctx.lead),
             top,
             wsl: ctx.wsl,
+            folder,
             base,
             created: now_ms(),
             tasks,
@@ -723,52 +810,65 @@ pub fn start(
 
     // Each worker starts on its own thread: a folder-trust dialog in one must not hold up the rest.
     for ((id, pane, place, prompt), def) in prompts.into_iter().zip(ctx.kinds) {
-        let Some(pane) = pane else { continue };
-        let app = app.clone();
-        thread::spawn(move || {
-            // Only while the task still waits for its prompt: a task that finished, failed or
-            // was cleaned up must never get anything typed.
-            let live = |s: &AppState| {
-                s.batches
-                    .iter()
-                    .flat_map(|b| &b.tasks)
-                    .any(|t| t.id == id && t.pane == Some(pane) && t.status == TaskStatus::Starting)
-            };
-            let outcome = launch(&app, pane, def, &place, &prompt, READY_WITHIN, true, &live);
-            // A pane the user closed meanwhile leaves the task reading as closed, not failed.
-            if matches!(outcome, Ok(Launched::Gone))
-                || with_state(&app, |s| s.session.pane_root(pane).is_none())
-            {
-                return;
-            }
-            modify(&app, &id, |t, events| {
-                // A worker that reported before the prompt call returned keeps its result.
-                if t.status != TaskStatus::Starting {
-                    return;
-                }
-                t.since = now_ms();
-                let failure = match outcome {
-                    Ok(Launched::Sent) => None,
-                    Ok(Launched::Blocked | Launched::TimedOut | Launched::Gone) => {
-                        Some("the agent did not become ready".to_string())
-                    }
-                    Err(err) => Some(err),
-                };
-                match failure {
-                    None => {
-                        t.status = TaskStatus::Running;
-                        record(events, Some(t), EventKind::Started, None);
-                    }
-                    Some(err) => {
-                        t.status = TaskStatus::Failed;
-                        t.error = Some(err.clone());
-                        record(events, Some(t), EventKind::Failed, Some(err));
-                    }
-                }
-            });
-        });
+        if let Some(pane) = pane {
+            spawn_worker(app, id, pane, def, place, prompt);
+        }
     }
     Ok(reply)
+}
+
+/// Starts the agent in a task's fresh pane on its own thread and marks the task running (or failed).
+fn spawn_worker(
+    app: &AppHandle,
+    id: String,
+    pane: PaneId,
+    def: &'static AgentDef,
+    dir: PathBuf,
+    prompt: String,
+) {
+    let app = app.clone();
+    thread::spawn(move || {
+        // Only while the task still waits for its prompt: a task that finished, failed or
+        // was cleaned up must never get anything typed.
+        let live = |s: &AppState| {
+            s.batches
+                .iter()
+                .flat_map(|b| &b.tasks)
+                .any(|t| t.id == id && t.pane == Some(pane) && t.status == TaskStatus::Starting)
+        };
+        let outcome = launch(&app, pane, def, &dir, &prompt, READY_WITHIN, true, &live);
+        // A pane the user closed meanwhile leaves the task reading as closed, not failed.
+        if matches!(outcome, Ok(Launched::Gone))
+            || with_state(&app, |s| s.session.pane_root(pane).is_none())
+        {
+            return;
+        }
+        modify(&app, &id, |t, events| {
+            // A worker that reported before the prompt call returned keeps its result.
+            if t.status != TaskStatus::Starting || t.pane != Some(pane) {
+                return;
+            }
+            t.since = now_ms();
+            let failure = match outcome {
+                Ok(Launched::Sent) => None,
+                Ok(Launched::Blocked | Launched::TimedOut | Launched::Gone) => {
+                    Some("the agent did not become ready".to_string())
+                }
+                Err(err) => Some(err),
+            };
+            match failure {
+                None => {
+                    t.status = TaskStatus::Running;
+                    record(events, Some(t), EventKind::Started, None);
+                }
+                Some(err) => {
+                    t.status = TaskStatus::Failed;
+                    t.error = Some(err.clone());
+                    record(events, Some(t), EventKind::Failed, Some(err));
+                }
+            }
+        });
+    });
 }
 
 fn rel_of(top: &Path, worktree: &Path) -> Option<String> {
@@ -1110,6 +1210,25 @@ fn closable(
         .collect()
 }
 
+/// Kills what runs in the panes, closes them and waits for their processes to let go of the files.
+fn stop_panes(app: &AppHandle, panes: Vec<PaneId>) {
+    let shells: Vec<u32> = with_state(app, |s| {
+        panes.iter().filter_map(|p| s.ptys.get(p)?.pid()).collect()
+    });
+    // Before the panes close: a killed shell leaves its children (node, ...) holding the worktree
+    // as their cwd, and they can no longer be traced to the pane. shortcut: processes left by a
+    // worker pane the user closed earlier can't be traced, so they can still block this.
+    let pids: Vec<u32> = shells
+        .into_iter()
+        .flat_map(solace_infra::processes::kill_tree)
+        .collect();
+    for pane in panes {
+        close(app, pane);
+    }
+    // Windows won't delete a folder while a process still holds it.
+    wait_until(EXIT_WITHIN, || !solace_infra::system::any_alive(&pids));
+}
+
 pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) -> Result {
     let (top, wsl, items, panes) = with_state(app, |s| {
         let b = s
@@ -1159,21 +1278,7 @@ pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) ->
             }
         }
     }
-    let shells: Vec<u32> = with_state(app, |s| {
-        panes.iter().filter_map(|p| s.ptys.get(p)?.pid()).collect()
-    });
-    // Before the panes close: a killed shell leaves its children (node, ...) holding the worktree
-    // as their cwd, and they can no longer be traced to the pane. shortcut: processes left by a
-    // worker pane the user closed earlier can't be traced, so they can still block this.
-    let pids: Vec<u32> = shells
-        .into_iter()
-        .flat_map(solace_infra::processes::kill_tree)
-        .collect();
-    for pane in panes {
-        close(app, pane);
-    }
-    // Windows won't delete a folder while a process still holds it.
-    wait_until(EXIT_WITHIN, || !solace_infra::system::any_alive(&pids));
+    stop_panes(app, panes);
     let (mut removed, mut failed) = (Vec::new(), Vec::new());
     for (id, _, rel) in items {
         match (&top, rel) {
@@ -1198,6 +1303,400 @@ pub fn clean(app: &AppHandle, batch: &str, force: bool, from: Option<PaneId>) ->
         emit(app, s);
     });
     Ok(json!({ "batch": batch, "removed": removed, "failed": failed }))
+}
+
+/// A worker's question for the lead or the user. The worker ends its turn; the answer is typed
+/// into its pane (see `reply`).
+pub fn ask(app: &AppHandle, task: &str, pane: Option<PaneId>, question: &str) -> Result {
+    let question: String = question.trim().chars().take(QUESTION_MAX).collect();
+    if question.is_empty() {
+        return Err("the question is empty".into());
+    }
+    modify(app, task, |t, events| {
+        if pane.is_some() && pane != t.pane {
+            return Err(format!("task {task} belongs to another pane"));
+        }
+        if t.status.finished() {
+            return Err(format!(
+                "task {task} is finished: nobody is waiting for an answer"
+            ));
+        }
+        record(events, Some(t), EventKind::Asked, Some(question.clone()));
+        t.question = Some(question);
+        Ok(())
+    })
+    .ok_or_else(|| format!("unknown task {task:?}"))??;
+    Ok(json!({
+        "task": task, "asked": true,
+        "next": "End your turn now. Solace types the answer into this pane when the lead or the user replies.",
+    }))
+}
+
+/// The answer to a worker's question, queued for its pane (typed once its agent is idle).
+pub fn reply(app: &AppHandle, task: &str, text: &str, by_user: bool) -> Result {
+    let text: String = text.trim().chars().take(SUMMARY_MAX).collect();
+    if text.is_empty() {
+        return Err("the answer is empty".into());
+    }
+    modify(app, task, |t, events| {
+        if t.status.finished() || t.pane.is_none() {
+            return Err(format!(
+                "task {task} is finished or has no pane to answer in"
+            ));
+        }
+        t.question = None;
+        let who = if by_user { "the user" } else { "the lead" };
+        t.outbox.push(format!("[Solace] Answer from {who}: {text}"));
+        record(events, Some(t), EventKind::Replied, Some(text));
+        Ok(())
+    })
+    .ok_or_else(|| format!("unknown task {task:?}"))??;
+    Ok(json!({ "task": task, "queued": true }))
+}
+
+#[tauri::command(async)]
+pub fn task_reply(app: AppHandle, task: String, text: String) -> Result {
+    reply(&app, &task, &text, true)
+}
+
+/// What `retry` reads from the task before it touches anything.
+struct Redo {
+    previous: &'static str,
+    attempt: u32,
+    why: String,
+    spec: TaskSpec,
+    branch: Option<String>,
+    worktree: Option<PathBuf>,
+    base: Option<String>,
+    top: Option<PathBuf>,
+    folder: PathBuf,
+    old_pane: Option<PaneId>,
+    lead: Option<PaneId>,
+    open_from: Option<PaneId>,
+    wsl: bool,
+    def: &'static AgentDef,
+}
+
+/// Continues a stopped task: its pane is closed and a new one opens in the same worktree with
+/// another CLI (or the same one), told what the last attempt left behind.
+pub fn retry(app: &AppHandle, task: &str, kind: Option<&str>, from: Option<PaneId>) -> Result {
+    let r = with_state(app, |s| {
+        let (b, t) = s
+            .batches
+            .iter()
+            .find_map(|b| Some((b, b.tasks.iter().find(|t| t.id == task)?)))
+            .ok_or_else(|| format!("unknown task {task:?}"))?;
+        match status_of(s, t) {
+            TaskStatus::Starting | TaskStatus::Checking => {
+                return Err("wait: the task is still starting/being checked".to_string());
+            }
+            TaskStatus::Done => {
+                return Err(format!(
+                    "task {task} is done: to have another CLI look at it, run solace tasks review"
+                ));
+            }
+            _ => {}
+        }
+        let alive = |p: &PaneId| s.session.pane_root(*p).is_some();
+        let lead_kind = from
+            .or(b.lead)
+            .and_then(|p| agent_in(s, p))
+            .map_or("claude", |(id, _)| id);
+        let def = match kind {
+            None | Some("auto") => agent_def(
+                auto_kind(s, lead_kind, b.wsl, &[t.kind])
+                    .ok_or("no other installed CLI to retry with; name one with --kind")?,
+                b.wsl,
+            )?,
+            Some(want) => agent_def(want, b.wsl)?,
+        };
+        Ok(Redo {
+            previous: t.kind,
+            attempt: t.attempt,
+            why: why_stopped(t),
+            spec: TaskSpec {
+                title: t.title.clone(),
+                prompt: t.prompt.clone(),
+                kind: None,
+                base: None,
+            },
+            branch: t.branch.clone(),
+            worktree: t.worktree.clone(),
+            base: t.base.clone(),
+            top: b.top.clone(),
+            folder: b.folder.clone(),
+            old_pane: t.pane,
+            lead: b.lead,
+            open_from: [from, b.lead].into_iter().flatten().find(alive),
+            wsl: b.wsl,
+            def,
+        })
+    })?;
+    let place = r.worktree.clone().unwrap_or_else(|| r.folder.clone());
+    let mut env = vec![("SOLACE_TASK_ID", task.to_string())];
+    let home = if r.wsl {
+        None
+    } else {
+        crate::settings::home().ok()
+    };
+    if let (Some(home), Some(top), Some(tree)) = (&home, &r.top, &r.worktree) {
+        env.extend(trust_worktree(
+            r.def.id.as_str(),
+            home,
+            top,
+            &[tree.as_path()],
+        ));
+    }
+    // Unnamed first: the old pane still holds the task's name, and the task must never read as
+    // closed in between (the lead would be told it stopped).
+    let pane = open_pane(app, r.open_from, None, None, Some(&place), &env)?;
+    let attempt = r.attempt + 1;
+    let swapped = modify(app, task, |t, events| {
+        if t.attempt != r.attempt {
+            return Err(format!("task {task} was retried meanwhile"));
+        }
+        let previous = std::mem::replace(&mut t.kind, r.def.id.as_str());
+        t.pane = Some(pane);
+        t.status = TaskStatus::Starting;
+        t.attempt = attempt;
+        t.summary = None;
+        t.error = None;
+        t.checks = None;
+        t.question = None;
+        t.outbox.clear();
+        t.limited = false;
+        t.gone = false;
+        t.seen = None;
+        t.since = now_ms();
+        record(
+            events,
+            Some(t),
+            EventKind::Retried,
+            Some(previous.to_string()),
+        );
+        Ok(())
+    })
+    .ok_or_else(|| format!("unknown task {task:?}"))?;
+    if let Err(err) = swapped {
+        close(app, pane);
+        return Err(err);
+    }
+    let old = with_state(app, |s| {
+        closable(
+            &[(task.to_string(), r.old_pane)],
+            |p| s.ptys.contains_key(&p),
+            &[r.lead, from],
+        )
+    });
+    stop_panes(app, old);
+    with_state(app, |s| {
+        if !s.names.values().any(|n| n == task) {
+            s.names.insert(pane, task.to_string());
+        }
+    });
+    let (folder, top) = (
+        r.worktree.as_deref().map(shown),
+        r.top.as_deref().map(shown),
+    );
+    let tree = match (&r.branch, &folder, &top) {
+        (Some(branch), Some(folder), Some(top)) => Some(Tree {
+            branch,
+            folder,
+            top,
+        }),
+        _ => None,
+    };
+    let prompt = worker_prompt(task, &r.spec, tree)
+        + &retry_note(attempt, r.previous, &r.why, r.base.as_deref());
+    spawn_worker(app, task.to_string(), pane, r.def, place, prompt);
+    Ok(json!({
+        "task": task, "kind": r.def.id, "pane": pane, "attempt": attempt,
+        "next": "End your turn; Solace tells you when it reports or needs you.",
+    }))
+}
+
+#[tauri::command(async)]
+pub fn tasks_retry(app: AppHandle, task: String, kind: Option<String>) -> Result {
+    retry(&app, &task, kind.as_deref(), None)
+}
+
+/// A finished task another CLI will read: (task, title, its prompt, reviewer, branch, base).
+struct Reviewable {
+    id: String,
+    title: String,
+    prompt: String,
+    reviewer: &'static str,
+    branch: String,
+    base: String,
+}
+
+/// Starts a batch of reviews: for each finished task of a batch with commits, another CLI reads
+/// its branch in a worktree of its own and fixes what is wrong with small commits.
+pub fn review(
+    app: &AppHandle,
+    batch: Option<&str>,
+    kind: Option<&str>,
+    from: Option<PaneId>,
+) -> Result {
+    let (batch_id, top, wsl, lead, found) = with_state(app, |s| {
+        let b = match batch {
+            Some(id) => s
+                .batches
+                .iter()
+                .find(|b| b.id == id)
+                .ok_or_else(|| format!("no batch {id:?}"))?,
+            None => s
+                .batches
+                .iter()
+                .rev()
+                .find(|b| from.is_some() && b.lead == from)
+                .or(s.batches.last())
+                .ok_or("there are no tasks to review")?,
+        };
+        let top = b
+            .top
+            .clone()
+            .ok_or("a review needs a git repository: this batch worked in a shared folder")?;
+        let lead = [b.lead, from]
+            .into_iter()
+            .flatten()
+            .find(|p| s.session.pane_root(*p).is_some());
+        let lead_kind = lead
+            .and_then(|p| agent_in(s, p))
+            .map_or("claude", |(id, _)| id);
+        let fixed = match kind {
+            None | Some("auto") => None,
+            Some(want) => Some(agent_def(want, b.wsl)?),
+        };
+        let found: Vec<(String, std::result::Result<Reviewable, String>)> = b
+            .tasks
+            .iter()
+            .map(|t| {
+                let one = || {
+                    let (Some(branch), Some(base), TaskStatus::Done) =
+                        (&t.branch, &t.base, status_of(s, t))
+                    else {
+                        return Err("not done, or no branch".to_string());
+                    };
+                    let reviewer = match fixed {
+                        Some(def) if def.id == t.kind => {
+                            return Err("same CLI as the author".into());
+                        }
+                        Some(def) => def.id.as_str(),
+                        None => auto_kind(s, lead_kind, b.wsl, &[t.kind])
+                            .ok_or("no other installed CLI")?,
+                    };
+                    Ok(Reviewable {
+                        id: t.id.clone(),
+                        title: t.title.clone(),
+                        prompt: t.prompt.clone(),
+                        reviewer,
+                        branch: branch.clone(),
+                        base: base.clone(),
+                    })
+                };
+                (t.id.clone(), one())
+            })
+            .collect();
+        Ok::<_, String>((b.id.clone(), top, b.wsl, lead, found))
+    })?;
+    // Git runs without the state lock.
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut reviews: Vec<Reviewable> = Vec::new();
+    for (id, one) in found {
+        match one {
+            Err(why) => skipped.push((id, why)),
+            Ok(r) => match git::commits_since(&top, &r.base, &r.branch, wsl) {
+                Ok(0) => skipped.push((id, "no commits".into())),
+                Err(err) => skipped.push((id, err)),
+                Ok(_) => reviews.push(r),
+            },
+        }
+    }
+    if reviews.is_empty() {
+        let why: Vec<String> = skipped.iter().map(|(id, w)| format!("{id}: {w}")).collect();
+        return Err(format!("nothing to review ({})", why.join("; ")));
+    }
+    let specs: Vec<TaskSpec> = reviews
+        .iter()
+        .map(|r| TaskSpec {
+            title: format!("Review: {}", r.title),
+            prompt: review_prompt(&r.title, &r.prompt, &r.base),
+            kind: Some(r.reviewer.to_string()),
+            base: Some(r.branch.clone()),
+        })
+        .collect();
+    let mut reply = start(app, lead, Some(top), None, false, specs)?;
+    let new_batch = reply["batch"].as_str().unwrap_or_default().to_string();
+    let started: Vec<Value> = reply["tasks"].as_array().cloned().unwrap_or_default();
+    reply["reviews"] = reviews
+        .iter()
+        .zip(&started)
+        .map(|(r, t)| json!({ "task": r.id, "review": t["id"], "kind": r.reviewer }))
+        .collect();
+    reply["skipped"] = skipped
+        .iter()
+        .map(|(task, reason)| json!({ "task": task, "reason": reason }))
+        .collect();
+    with_state(app, |s| {
+        if let Some(b) = s.batches.iter_mut().find(|b| b.id == batch_id) {
+            record(&mut b.events, None, EventKind::Review, Some(new_batch));
+        }
+        emit(app, s);
+    });
+    Ok(reply)
+}
+
+#[tauri::command(async)]
+pub fn tasks_review(app: AppHandle, batch: String) -> Result {
+    review(&app, Some(&batch), None, None)
+}
+
+/// Removes the worktree folders under `.solace/worktrees` that no task owns any more (a crash or
+/// an earlier session left them). Branches are kept; without `force` git refuses dirty ones.
+pub fn clean_orphans(app: &AppHandle, from: Option<PaneId>, force: bool) -> Result {
+    let (root, wsl, owned) = with_state(app, |s| {
+        let pane = from
+            .or_else(|| focused_pane(s))
+            .ok_or("no pane to look from")?;
+        let root = s
+            .session
+            .pane_root(pane)
+            .ok_or("unknown pane")?
+            .to_path_buf();
+        let owned: Vec<PathBuf> = s
+            .batches
+            .iter()
+            .flat_map(|b| &b.tasks)
+            .filter_map(|t| t.worktree.clone())
+            .collect();
+        Ok::<_, String>((root, is_wsl(s), owned))
+    })?;
+    let top = git::toplevel(&root, wsl)?.ok_or("this folder is not a git repository")?;
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let owned: Vec<PathBuf> = owned.iter().map(|p| canon(p)).collect();
+    let (mut removed, mut failed) = (Vec::new(), Vec::new());
+    let listing = std::fs::read_dir(top.join(".solace/worktrees"));
+    for entry in listing.into_iter().flatten().flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() || owned.contains(&canon(&dir)) {
+            continue;
+        }
+        let rel = format!(".solace/worktrees/{}", entry.file_name().to_string_lossy());
+        let outcome = if git::worktree_registered(&top, &dir, wsl).unwrap_or(false) {
+            git::worktree_remove_retrying(&top, &rel, force, wsl)
+        } else {
+            git::remove_leftover(&top, &dir, &git::REMOVE_BACKOFF)
+        };
+        match outcome {
+            Ok(()) => removed.push(rel),
+            Err(err) => {
+                failed.push(json!({ "worktree": rel, "busy": git::is_locked(&err), "error": err }))
+            }
+        }
+    }
+    let _ = git::worktree_prune(&top, wsl);
+    Ok(json!({ "removed": removed, "failed": failed }))
 }
 
 #[cfg(test)]
