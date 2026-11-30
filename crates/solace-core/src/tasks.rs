@@ -155,10 +155,12 @@ pub fn worker_prompt(id: &str, spec: &TaskSpec, tree: Option<Tree>) -> String {
     )
 }
 
-/// The kind with the most room left: lowest highest-used percentage, unknown counting as 50.
-/// A tie goes to the lead's own kind, then to the first listed.
+/// The kind with the most room left: lowest highest-used percentage. The lead's unknown usage
+/// counts as 50 (it is running, so it works); another CLI with no reading at all may be installed
+/// but never signed in, so it only wins when nothing known has room. A tie goes to the lead's own
+/// kind, then to the first listed.
 pub fn pick_kind(lead: &str, candidates: &[(&str, Option<f64>)]) -> String {
-    let score = |c: &(&str, Option<f64>)| c.1.unwrap_or(50.0);
+    let score = |c: &(&str, Option<f64>)| c.1.unwrap_or(if c.0 == lead { 50.0 } else { 99.0 });
     let best = candidates.iter().map(score).fold(f64::INFINITY, f64::min);
     candidates
         .iter()
@@ -180,7 +182,8 @@ pub fn retry_note(attempt: u32, previous: &str, why: &str, base: Option<&str>) -
         None => "Its changes are still in the folder. Look at what it left, keep what is good and finish the task.".into(),
     };
     format!(
-        "\n\nThis is attempt {attempt}. The previous attempt, by {previous}, stopped: {why}. {start}"
+        "\n\nThis is attempt {attempt}. The previous attempt, by {previous}, stopped: {}. {start}",
+        why.trim_end_matches('.')
     )
 }
 
@@ -327,15 +330,22 @@ pub fn wake_text(lines: &[&str]) -> String {
 
 /// The notice for the lead when every task has finished.
 pub fn wake_line(batch: &str, done: usize, total: usize) -> String {
+    let rest = total.saturating_sub(done);
+    let rest = if rest > 0 {
+        format!(", {rest} failed or stopped")
+    } else {
+        String::new()
+    };
     format!(
-        "Tasks {batch} finished: {done}/{total} done. Run solace tasks wait {batch} for summaries, branches and merge order; solace tasks review {batch} starts a cross review by other CLIs."
+        "Every task of {batch} has finished: {done} of {total} done{rest}. Run solace tasks wait {batch} for summaries, branches and merge order; solace tasks review {batch} starts a cross review by other CLIs."
     )
 }
 
 /// The notice for the lead when a worker stopped before it could report.
 pub fn ended_line(id: &str, kind: &str, title: &str, why: &str) -> String {
     format!(
-        "Task {id} ({kind}, \"{title}\") stopped: {why}. Its branch keeps any commits; to continue it with another CLI run: solace tasks retry {id} --kind auto"
+        "Task {id} ({kind}, \"{title}\") stopped: {}. Its branch keeps any commits; to continue it with another CLI run: solace tasks retry {id} --kind auto",
+        why.trim_end_matches('.')
     )
 }
 
@@ -463,6 +473,15 @@ mod tests {
             "claude"
         );
         assert_eq!(pick_kind("claude", &[]), "claude");
+        // A CLI with no reading may never have been signed in: anything known with room wins.
+        assert_eq!(
+            pick_kind("claude", &[("codex", None), ("antigravity", Some(58.0))]),
+            "antigravity"
+        );
+        assert_eq!(
+            pick_kind("claude", &[("claude", Some(98.0)), ("codex", None)]),
+            "claude"
+        );
     }
 
     #[test]
@@ -569,7 +588,7 @@ mod tests {
     #[test]
     fn a_stopped_worker_is_reported_with_a_way_on() {
         assert_eq!(
-            ended_line("b7-2", "codex", "Fix it", "agent exited"),
+            ended_line("b7-2", "codex", "Fix it", "agent exited."),
             "Task b7-2 (codex, \"Fix it\") stopped: agent exited. Its branch keeps any commits; to continue it with another CLI run: solace tasks retry b7-2 --kind auto"
         );
     }
@@ -615,7 +634,8 @@ mod tests {
         assert_eq!(wake(None, false), Wake::Skip);
         assert_eq!(
             wake_line("b7", 2, 3),
-            "Tasks b7 finished: 2/3 done. Run solace tasks wait b7 for summaries, branches and merge order; solace tasks review b7 starts a cross review by other CLIs."
+            "Every task of b7 has finished: 2 of 3 done, 1 failed or stopped. Run solace tasks wait b7 for summaries, branches and merge order; solace tasks review b7 starts a cross review by other CLIs."
         );
+        assert!(wake_line("b7", 2, 2).contains("2 of 2 done. Run"));
     }
 }

@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Trash2, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronRight, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { type AgentStatus, statusOf, useAgents } from "../../shared/agents";
 import { t } from "../../shared/i18n";
@@ -31,20 +31,23 @@ function BatchGroup({ batch }: { batch: BatchView }) {
 
   return (
     <section aria-label={t("tasksBatch", { batch: batch.id })}>
-      <div className="flex min-h-7 flex-wrap items-center gap-x-1.5 px-2 text-fg-subtle text-xs">
+      <div className="flex min-h-7 items-center gap-x-1.5 px-2 text-fg-subtle text-xs">
         <h3 className="flex min-w-0 items-center gap-1.5">
           <span className="truncate">{t("tasksBatch", { batch: batch.id })}</span>
           <span className="text-fg-subtle/70 tabular-nums">
             {finished}/{total}
           </span>
         </h3>
-        <button
-          type="button"
-          onClick={() => usePanel.setState({ open: true, tab: "crew" })}
-          className="ml-auto h-6 truncate rounded-md px-1.5 transition-colors hover:bg-hover hover:text-fg"
-        >
-          {t("crewOpen")}
-        </button>
+        <Tooltip label={t("crewOpen")}>
+          <button
+            type="button"
+            aria-label={t("crewOpen")}
+            onClick={() => usePanel.setState({ open: true, tab: "crew" })}
+            className="ml-auto grid size-6 shrink-0 place-items-center rounded-md transition-colors hover:bg-hover hover:text-fg"
+          >
+            <Users aria-hidden className="size-3" />
+          </button>
+        </Tooltip>
         <CleanUpButton batch={batch.id} allFinished={finished === total} />
       </div>
       <div className="mx-2 mb-1 h-0.5 overflow-hidden rounded-full bg-hover">
