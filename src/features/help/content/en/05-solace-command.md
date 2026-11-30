@@ -26,12 +26,17 @@ Kinds: `claude`, `codex`, `antigravity`, `kimi`, `opencode`, `qwen`, `copilot`, 
 
 ## Parallel tasks
 
-| Command                            | What it does                                                   |
-| ---------------------------------- | -------------------------------------------------------------- |
-| `solace tasks start`               | Starts one agent per task (reads JSON). See _Solace Tasks_.    |
-| `solace tasks wait`                | Waits until they finish and returns their summaries.           |
-| `solace tasks list`                | Shows progress without waiting.                                |
-| `solace tasks clean <batch>`       | Closes the panes and removes the worktrees; branches are kept. |
-| `solace task done --summary '...'` | Used by a worker agent to report back.                         |
+| Command                               | What it does                                                                             |
+| ------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `solace tasks start`                  | Starts one agent per task (reads JSON). See _Solace Tasks_.                              |
+| `solace tasks wait`                   | Waits until they finish and returns their summaries.                                     |
+| `solace tasks list`                   | Shows progress without waiting.                                                          |
+| `solace tasks clean <batch>`          | Closes the panes and removes the worktrees; branches are kept.                           |
+| `solace tasks clean --orphans`        | Removes leftover worktrees that belong to no running batch.                              |
+| `solace tasks retry <task>`           | Continues a task with another CLI (`--kind <kind>` or `auto`), same worktree and branch. |
+| `solace tasks review [<batch>]`       | Cross-review round: another CLI reviews each task (`--kind <kind>` or `auto`).           |
+| `solace task done --summary '...'`    | Used by a worker agent to report back.                                                   |
+| `solace task ask "<question>"`        | A worker asks the lead agent something.                                                  |
+| `solace task reply <task> "<answer>"` | The lead agent (or you, from the Crew panel) answers a worker.                           |
 
 > **Security:** only Solace panes can use the command (each with its own token). A task's worker can only report; it can't type into your terminals.

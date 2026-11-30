@@ -2,6 +2,22 @@
 
 Todas las versiones publicadas de Solace. Las notas completas de cada una están en [GitHub Releases](https://github.com/angeldqr/solace/releases).
 
+## Sin publicar
+
+**Novedades**
+
+- **Panel Equipo:** nueva pestaña en el panel derecho (botón de personas en la barra superior). Muestra cada lote como una conversación: qué CLI trabaja en qué, preguntas de los workers con caja de respuesta, comprobaciones, fallos con «Reintentar con…», «Revisión cruzada» y «Limpiar».
+- **Avisos al agente central por evento:** pregunta de un worker, worker detenido, CLI sin cupo o lote terminado, juntos en un solo mensaje `[Solace]`. Nunca se escribe sobre un borrador tuyo sin enviar; si el agente central ya no está, recibes una notificación de escritorio.
+- **Los workers pueden preguntar:** `solace task ask` y `solace task reply`.
+- **Reintentar con otro CLI:** `solace tasks retry` sigue una tarea con otra marca en el mismo worktree y rama, conservando sus commits. Si a un CLI se le acaba el cupo, el agente central lo sabe.
+- **Revisión cruzada en un comando:** `solace tasks review` hace que otro CLI revise cada tarea terminada.
+- **Comprobaciones en segundo plano:** `solace task done` responde al instante y el worker termina su turno; si algo falla, Solace le escribe el error en su panel.
+- **`solace tasks clean --orphans`:** borra los worktrees sobrantes de lotes que ya no existen.
+
+**Correcciones**
+
+- Los agentes arrancan con su primer encargo en la propia línea de comandos (Claude, Codex, Antigravity, OpenCode, Copilot, Cursor): Antigravity ya no pierde el primer encargo.
+
 ## 1.2.0 — 2026-11-28
 
 **Novedades**

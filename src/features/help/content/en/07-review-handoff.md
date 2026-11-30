@@ -8,7 +8,15 @@ When the tasks are done, ask them to **review each other with another CLI**: Cod
 
 > _"Now have Codex review Claude's branches and Claude review Codex's."_
 
-Each reviewer starts from the branch it reviews, fixes what it finds with its own commits and reports its findings. If there's nothing to fix, it says so.
+With one command (`solace tasks review <batch>`, or the **Cross-review** button in the Crew panel), each done task with commits is reviewed by a **different** CLI (with `--kind auto`, the one with the most room left). Each reviewer starts from the branch it reviews, fixes what it finds with its own commits and reports its findings. If there's nothing to fix, it says so. Merge the review branch: it already contains the original commits.
+
+## Retry with another brand
+
+If a worker fails or its CLI runs out of usage, `solace tasks retry <task> --kind auto` (or **Retry with…** in the Crew panel) closes its pane and starts another CLI in the **same worktree and branch**, keeping its commits and with a note about the previous attempt. `auto` picks the installed CLI with the most room left, never the same one. It isn't for done tasks (use the review). The lead agent or you decide; Solace never moves work by itself.
+
+## Usage-limit notice
+
+When a running worker's CLI hits 100 % of a usage window, Solace tells the lead agent (with the reset time when known) and reminds it how to retry with another CLI.
 
 ## Handoff between CLIs (⇄ Continue in…)
 

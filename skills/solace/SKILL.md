@@ -64,9 +64,17 @@ solace tasks start --file $env:TEMP\tasks.json
   picks the one with the most room left in its usage limits. Choose `kind` per task: a different
   CLI to review another's branch, `codex` for a second opinion. A kind that isn't installed is an
   error.
-- After starting a batch, tell the user what is running and END YOUR TURN. When every task has
-  finished, Solace types a notice into your pane (`[Solace] Tasks <batch> finished ...`). Use
+- After starting a batch, tell the user what is running and END YOUR TURN. Solace types a notice
+  into your pane per event, several combined in one message starting `[Solace]`: a worker asks
+  you something, a worker stopped (failed or exited), a worker's CLI ran out of usage, or every
+  task finished. If the user has an unsent draft in your pane the notice waits for them. Use
   `tasks wait` or `tasks list` only if the user asks or you need details.
+- A worker's question reads `Task <id> (<kind>, "<title>") asks: ... Answer with: solace task reply
+  <id> "<answer>"`; the answer is typed into the worker's pane when it is free.
+- A worker that failed, or whose CLI ran out of usage (the notice gives the reset time when known),
+  can continue with another CLI in the same worktree and branch, keeping its commits:
+  `solace tasks retry <task> [--kind <kind>|auto]` (auto = the installed CLI with most room, never
+  the same one). You decide; Solace never moves work by itself. Not for done tasks (use review).
 - The folder must be a git repository with at least one commit; workers start from the last
   commit, so your uncommitted changes are not in their worktrees (you get a warning). In a
   folder that isn't a repository, `--shared` lets all workers edit it together; only do that if
@@ -88,11 +96,14 @@ solace tasks start --file $env:TEMP\tasks.json
   and which skills they suggest (workers never install anything), and merge only when the user
   asks. Then `solace tasks clean <batch>` closes the panes and removes the worktrees. It refuses
   while a task still runs or a worktree has uncommitted work. Never add `--force` unless the user
-  explicitly asks for it: it throws that work away. Branches are always kept.
+  explicitly asks for it: it throws that work away. Branches are always kept. After Solace restarts,
+  `solace tasks clean --orphans` removes leftover worktrees that belong to no running batch.
 - Before a task counts as done, Solace runs the project's checks in its worktree (from
   `.solace/checks.toml` `commands = [...]`, else the package.json `typecheck`, `lint` and `test`
   scripts, `cargo test` or pytest). A worker whose checks fail gets the error from `task done`
-  and fixes it; the board shows ✓ or ✗ per task. `commands = []` in `.solace/checks.toml` turns
+  and fixes it; the board shows ✓ or ✗ per task. `task done` answers `"status": "checking"` at once
+  when there are checks: END YOUR TURN (a failing check is typed into the worker's pane; while
+  checking, `task done` and `tasks clean` refuse). `commands = []` in `.solace/checks.toml` turns
   checks off. Start the review round only on tasks whose `checks` are `true` (or `null` when the
   project has none).
 - Each task lists `conflicts`: other tasks of the batch that changed the same files. `tasks wait`
@@ -103,23 +114,17 @@ solace tasks start --file $env:TEMP\tasks.json
 
 ## Review round (agents reviewing each other)
 
-Once `solace tasks wait` shows every worker done, start a second batch where each task reviews
-another worker's branch, preferably with a different CLI (codex reviews claude's branch and vice
-versa). `base` makes the reviewer's worktree start from that branch, so it sees the work. Use the
-base sha from the first batch's reply.
+Once `solace tasks wait` shows every worker done, one command starts the round:
 
 ```sh
-solace tasks start <<'EOF'
-[
-  {"title": "Review: Fix login redirect", "kind": "codex", "base": "solace/b1x-1-fix-login-redirect",
-   "prompt": "Review the commits on this branch since <batch base sha> (git diff <sha>..HEAD) for bugs, security and missing tests. Fix real problems with commits; then report findings with solace task done."}
-]
-EOF
+solace tasks review <batch> [--kind <kind>|auto]
 ```
 
-A reviewer that finds nothing to fix reports with `solace task done --no-changes --summary '...'`
-(no commits needed; uncommitted changes are still refused). Then summarise the findings for the user;
-merge only when they ask.
+Each done task with commits is reviewed by a DIFFERENT CLI (auto = most room left), starting from
+that task's branch with the standard review prompt. The reply is like `tasks start` plus `reviews`
+and `skipped`. The review branch already contains the original commits: merge that one. A reviewer
+that finds nothing to fix reports with `solace task done --no-changes --summary '...'`. Summarise
+the findings for the user; merge only when they ask.
 
 ## Hand your work to another CLI
 
@@ -142,8 +147,11 @@ Another agent started you for one task. Do only that task, in your folder (edit 
 there is a branch, commit your work on it: `task done` refuses while there are uncommitted changes
 or no commits. Then run
 `solace task done --summary '<what you did, files, how to verify>'` (single quotes in bash; for a
-long summary or one with quotes, write it to a file and use `--summary-file <path>`). Add
-`--failed` and explain if you could not finish. Never start other agents or tasks.
+long summary or one with quotes, write it to a file and use `--summary-file <path>`). If it
+answers `"status": "checking"`, END YOUR TURN: a failing check is typed into your pane (fix, commit,
+report again). Add `--failed` and explain if you could not finish. If you are blocked on a
+decision only the lead can make, run `solace task ask "<question>"` and END YOUR TURN: the answer
+is typed into your pane. Never start other agents or tasks.
 
 ## Other commands
 
@@ -162,7 +170,8 @@ solace pane list
 | The user says | Do |
 | --- | --- |
 | "Tengo estas 4 tareas…", "do A, B and C" | One `solace tasks start` with a task each, tell the user, end your turn |
-| "Que Codex revise lo de Claude" | After the batch: a review batch with `base` = each branch and `kind` = the other CLI |
+| "Que otra marca revise" | `tasks review <batch>` |
+| "Un worker se quedó sin límite / falló" | `tasks retry <id> --kind auto` |
 | "Pídele una segunda opinión a Codex" | `agent start second --kind codex --prompt "..."`, then `agent wait second` |
 | "Sigue con Codex, se me acaba Claude" | `agent handoff $SOLACE_PANE_ID --to codex` |
 | "¿Cómo van?" | `tasks list` (no waiting) and report each task's status, checks and conflicts |

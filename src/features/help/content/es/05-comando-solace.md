@@ -26,12 +26,17 @@ Tipos: `claude`, `codex`, `antigravity`, `kimi`, `opencode`, `qwen`, `copilot`, 
 
 ## Tareas en paralelo
 
-| Comando                            | Qué hace                                                      |
-| ---------------------------------- | ------------------------------------------------------------- |
-| `solace tasks start`               | Lanza un agente por tarea (lee un JSON). Mira _Solace Tasks_. |
-| `solace tasks wait`                | Espera a que terminen y devuelve su resumen.                  |
-| `solace tasks list`                | Muestra cómo van, sin esperar.                                |
-| `solace tasks clean <lote>`        | Cierra los paneles y borra los worktrees; conserva las ramas. |
-| `solace task done --summary '...'` | Lo usa un agente trabajador para reportar.                    |
+| Comando                                   | Qué hace                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------- |
+| `solace tasks start`                      | Lanza un agente por tarea (lee un JSON). Mira _Solace Tasks_.                         |
+| `solace tasks wait`                       | Espera a que terminen y devuelve su resumen.                                          |
+| `solace tasks list`                       | Muestra cómo van, sin esperar.                                                        |
+| `solace tasks clean <lote>`               | Cierra los paneles y borra los worktrees; conserva las ramas.                         |
+| `solace tasks clean --orphans`            | Borra los worktrees sobrantes que no son de ningún lote activo.                       |
+| `solace tasks retry <tarea>`              | Sigue una tarea con otro CLI (`--kind <tipo>` o `auto`), en el mismo worktree y rama. |
+| `solace tasks review [<lote>]`            | Ronda de revisión cruzada: cada tarea la revisa otro CLI (`--kind <tipo>` o `auto`).  |
+| `solace task done --summary '...'`        | Lo usa un agente trabajador para reportar.                                            |
+| `solace task ask "<pregunta>"`            | Un trabajador le pregunta algo al agente central.                                     |
+| `solace task reply <tarea> "<respuesta>"` | El agente central (o tú, desde el panel Equipo) responde a un trabajador.             |
 
 > **Seguridad:** solo los paneles de Solace pueden usar el comando (cada uno con su token). Un agente trabajador de una tarea solo puede reportar; no puede escribir en tus terminales.
